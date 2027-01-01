@@ -1,11 +1,17 @@
 name: Release
 
-# A pushed tag `v*` publishes a release of that version. Every night, and on
-# manual dispatch, the current default branch is published as the rolling
-# `nightly` pre-release.
+# Versions are calendar-shaped: YYYY.MM.DD.n (n is the build of that day).
+#
+# Pushing a tag names the version: the tag is the version, with an optional
+# leading `v` (e.g. `2027.03.14.1` or `v2027.03.14.1`). Every night, and on
+# manual dispatch, the default branch is published as the rolling `nightly`
+# pre-release, versioned with today's UTC date and the workflow run number.
+#
+# The client, the server and the server list all carry a version in this shape;
+# the version job below is the single source of it.
 on:
   push:
-    tags: ['v*']
+    tags: ['*.*.*.*', 'v*.*.*.*']
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
@@ -27,13 +33,20 @@ jobs:
     steps:
       - id: pick
         run: |
+          set -euo pipefail
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            echo "nightly=false" >> "$GITHUB_OUTPUT"
+            version="${GITHUB_REF_NAME#v}"
+            nightly=false
           else
-            echo "version=nightly-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-            echo "nightly=true" >> "$GITHUB_OUTPUT"
+            version="$(date -u +%Y.%m.%d).${GITHUB_RUN_NUMBER}"
+            nightly=true
           fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]{4}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.[0-9]+$'; then
+            echo "version '$version' is not YYYY.MM.DD.n" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "nightly=$nightly" >> "$GITHUB_OUTPUT"
 
   game:
     name: Game archive
@@ -41,6 +54,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Stamp the version
+        run: |
+          IFS=. read -r y m d b <<<"${{ needs.version.outputs.version }}"
+          VERSION_DATE="$y-$m-$d" bash scripts/stamp-version.sh "$b"
       - run: bash scripts/package.sh game "${{ needs.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
@@ -54,8 +71,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        os: [ubuntu-24.04, macos-14, windows-2022]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,8 +85,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build python3 xorg-dev libx11-xcb-dev
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja
+      - name: Install build dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ninja --no-progress
+      - name: Stamp the version
+        run: |
+          IFS=. read -r y m d b <<<"${{ needs.version.outputs.version }}"
+          VERSION_DATE="$y-$m-$d" bash scripts/stamp-version.sh "$b"
       - name: Build the trimmed engine
-        run: make lovr-server
+        run: scripts/build-lovr.sh server
       - name: Package
         run: bash scripts/package.sh server "${{ needs.version.outputs.version }}"
       - name: Run the packaged server
@@ -80,9 +110,27 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  serverlist:
+    name: Server list
+    needs: [version]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stamp the list version into servers.json
+        run: |
+          mkdir -p dist
+          jq --arg v "${{ needs.version.outputs.version }}" '.version = $v' \
+            data/servers.example.json > dist/servers.json
+          jq -e '.version == "${{ needs.version.outputs.version }}"' dist/servers.json >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: serverlist
+          path: dist/servers.json
+          if-no-files-found: error
+
   publish:
     name: Publish
-    needs: [version, game, server]
+    needs: [version, game, server, serverlist]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
