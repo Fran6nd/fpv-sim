@@ -9,9 +9,10 @@ local offline = {}
 local Offline = {}
 Offline.__index = Offline
 
--- options: mode (id), name, vehicle (kind to fly), settings (data/game.lua table).
+-- options: mode (id), name, vehicle (kind to fly), settings (data/game.lua
+-- table), map (optional name from data/maps.lua to fly instead of the mode's).
 function offline.new(options)
-  local s = session.new({ mode = options.mode, settings = options.settings })
+  local s = session.new({ mode = options.mode, settings = options.settings, map = options.map })
   local player = session.add_player(s, options.name, options.vehicle)
   s.ctx.local_player = player
   return setmetatable({

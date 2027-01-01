@@ -56,6 +56,7 @@ src/
     performance.lua   Measures a vehicle's top speed, climb, hover from the model
     world.lua         Entities, collision queries, world state
     terrain.lua       Voxel terrain from a .vxl map: collision, height, ray casts
+    maps.lua          Which map a game flies: the mode's own or one picked by name
     session.lua       Authoritative loop: world + mode + players, one fixed tick
     context.lua       The `ctx` handed to modes (§6)
     replication.lua   Snapshot/delta model for networking
@@ -76,6 +77,7 @@ data/                 Everything tunable, as Lua tables validated at load:
   game.lua            Tick rate, world constants, network settings
   kinds/              One file per entity kind (vehicles: quad5, avata2, ten_inch)
   modes/              One file per mode (tracks, layouts, rules)
+  maps.lua            Voxel maps a flight can be moved onto, and their placement
   input/              Keyboard, radio and assisted-flight mappings
   options.lua         Pilot options shown in the in-app setup screen
   servers.lua         Server-list URL and refresh interval for the frontend
@@ -112,6 +114,7 @@ make lovr-server            # trimmed headless build  -> build/server/
 make client                 # or: <lovr> .
 make client ARGS="--connect HOST"   # join a server
 make client ARGS="--vr"             # render to a VR headset
+make client ARGS="--mode race --map hills"   # fly a mode on a map from data/maps.lua
 
 # Headless server
 make server                 # trimmed binary, server profile

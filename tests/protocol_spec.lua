@@ -8,7 +8,10 @@ describe('protocol', function()
       protocol.decode(protocol.hello('ann', 'avata2')))
     assert.are.same(
       { type = protocol.WELCOME, player = 3, mode = 'race', tick_rate = 120, snapshot_every = 2 },
-      protocol.decode(protocol.welcome(3, 'race', 120, 2)))
+      protocol.decode(protocol.welcome(3, 'race', nil, 120, 2)))
+    assert.are.same(
+      { type = protocol.WELCOME, player = 3, mode = 'race', map = 'hills', tick_rate = 120, snapshot_every = 2 },
+      protocol.decode(protocol.welcome(3, 'race', 'hills', 120, 2)))
     assert.are.same(
       { type = protocol.REJECT, reason = 'server is full' },
       protocol.decode(protocol.reject('server is full')))

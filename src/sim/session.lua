@@ -10,8 +10,8 @@
 
 local config = require 'src.util.config'
 local context = require 'src.sim.context'
+local maps = require 'src.sim.maps'
 local modes = require 'src.modes'
-local terrain = require 'src.sim.terrain'
 local world = require 'src.sim.world'
 
 local session = {}
@@ -59,13 +59,16 @@ local function start(s)
   end
 end
 
--- options: mode (id string), settings (data/game.lua table).
+-- options: mode (id string), settings (data/game.lua table), map (optional
+-- name from data/maps.lua, flown instead of the map the mode's data names).
 function session.new(options)
   local settings = config.validate('game settings', options.settings, SETTINGS_SCHEMA)
   local mode = modes.load(options.mode)
   local s = {
     settings = settings,
     mode = mode,
+    -- Name of the picked map, nil when the mode flies its own.
+    map = options.map,
     dt = 1 / settings.tick_rate,
     players = {},
     next_player_id = 1,
@@ -76,9 +79,7 @@ function session.new(options)
   if type(mode_config.vehicles) ~= 'table' or #mode_config.vehicles == 0 then
     error(("config data.modes.%s: 'vehicles' must list at least one vehicle kind"):format(options.mode), 0)
   end
-  if mode_config.map ~= nil then
-    s.terrain = terrain.load(mode_config.map, 'data.modes.' .. options.mode)
-  end
+  s.terrain = maps.terrain(options.mode, mode_config, options.map)
   s.ctx = context.new({
     config = mode_config,
     authoritative = true,

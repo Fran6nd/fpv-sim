@@ -1,12 +1,14 @@
 -- The frontend: everything a player sees before a flight. A stack of screens
--- (splash, main menu, drone and level pickers, options, multiplayer, server
--- list, LAN games, direct connect) driven by keys and time.
+-- (splash, main menu, drone, level and map pickers, options, multiplayer,
+-- server list, LAN games, direct connect) driven by keys and time.
 --
 -- Logic only. Each frame the app asks for view(), a plain description of the
 -- current screen that render/menu.lua draws, and for take_request(), what the
 -- player asked the app to do:
 --
---   { type = 'solo', mode = id, vehicle = kind }    start an offline flight
+--   { type = 'solo', mode = id, vehicle = kind, map = name }
+--                                                   start an offline flight;
+--                                                   map is nil for the mode's own
 --   { type = 'join', address = 'host:port', name = label }   join a server
 --   { type = 'option_changed', key = option key }   an option took a new value
 --   { type = 'save_options' }                       picks changed; persist them
@@ -40,6 +42,7 @@ local SELECT_KEYS = { ['return'] = true, kpenter = true, space = true }
 local BACK_KEYS = { escape = true, backspace = true }
 
 local FOOTER_LIST = 'up/down select    enter choose    esc back'
+local FOOTER_LEVEL = 'up/down select    enter choose, then pick the map    esc back'
 
 local Frontend = {}
 Frontend.__index = Frontend
@@ -116,6 +119,24 @@ end
 
 local function chosen_mode(self)
   return mode_by_id(self, self.options:choice('mode').mode)
+end
+
+-- The map the pilot picked over the mode's own (an entry of the catalogue and
+-- its position there), or nil when the mode flies its own.
+local function chosen_map(self)
+  local name = self.options:choice('map').map
+  for index, map in ipairs(self.maps) do
+    if map.name == name then
+      return map, index
+    end
+  end
+  return nil
+end
+
+-- What the ground of the next solo flight is called.
+local function chosen_map_label(self)
+  local map = chosen_map(self)
+  return map and map.label or chosen_mode(self).map
 end
 
 -- The common shape of every list screen's view.
@@ -211,7 +232,13 @@ local MAIN_ITEMS = { 'solo', 'multiplayer', 'drone', 'level', 'options', 'quit' 
 
 local MAIN_ACTIONS = {
   solo = function(self)
-    request(self, { type = 'solo', mode = chosen_mode(self).id, vehicle = chosen_drone(self).kind })
+    local map = chosen_map(self)
+    request(self, {
+      type = 'solo',
+      mode = chosen_mode(self).id,
+      vehicle = chosen_drone(self).kind,
+      map = map and map.name,
+    })
   end,
   multiplayer = function(self) open(self, 'multiplayer') end,
   drone = function(self) open(self, 'drone') end,
@@ -234,10 +261,10 @@ SCREENS.main = {
   view = function(self)
     local drone, mode = chosen_drone(self), chosen_mode(self)
     local view = list_view(self, 'main', self.app.name, {
-      { label = 'Solo', detail = ('%s, %s'):format(mode.label, drone.label) },
+      { label = 'Solo', detail = ('%s on %s, %s'):format(mode.label, chosen_map_label(self), drone.label) },
       { label = 'Multiplayer', detail = 'server list, LAN games, direct connect' },
       { label = 'Drone', detail = drone.label },
-      { label = 'Level', detail = ('%s on %s'):format(mode.label, mode.map) },
+      { label = 'Level', detail = ('%s on %s'):format(mode.label, chosen_map_label(self)) },
       { label = 'Options', detail = '' },
       { label = 'Quit', detail = '' },
     }, 'up/down select    enter choose    esc quit')
@@ -286,19 +313,8 @@ SCREENS.drone = {
 }
 
 ---------------------------------------------------------------------------------
--- Level picker
+-- Level picker: the mode, then the map to fly it on
 ---------------------------------------------------------------------------------
-
-local function maps_line(self)
-  if #self.maps == 0 then
-    return 'No voxel maps are installed.'
-  end
-  local names = {}
-  for index, map in ipairs(self.maps) do
-    names[index] = map.name
-  end
-  return 'Maps installed: ' .. table.concat(names, ', ')
-end
 
 SCREENS.level = {
   enter = function(self)
@@ -312,7 +328,7 @@ SCREENS.level = {
     elseif SELECT_KEYS[key] then
       self.options:set('mode', self.modes[self.cursor.level].choice)
       request(self, { type = 'save_options' })
-      close(self)
+      open(self, 'map')
     else
       move_cursor(self, 'level', key, #self.modes)
     end
@@ -324,12 +340,54 @@ SCREENS.level = {
     for index, mode in ipairs(self.modes) do
       rows[index] = {
         label = mode.label,
-        detail = ('map: %s    drones allowed: %d'):format(mode.map, mode.vehicles),
+        detail = ('own map: %s    drones allowed: %d'):format(mode.map, mode.vehicles),
         marked = mode == current,
       }
     end
-    local view = list_view(self, 'level', 'LEVEL', rows)
-    view.status = { tone = 'dim', text = maps_line(self) .. '    A mode flies on the map its data names.' }
+    local view = list_view(self, 'level', 'LEVEL', rows, FOOTER_LEVEL)
+    view.status = { tone = 'dim', text = ('Flying on: %s'):format(chosen_map_label(self)) }
+    return view
+  end,
+}
+
+-- Row 1 keeps the mode's own map; the installed maps follow.
+local OWN_MAP_ROW = 1
+local OWN_MAP_CHOICE = 'mode'
+
+SCREENS.map = {
+  enter = function(self)
+    local _, index = chosen_map(self)
+    self.cursor.map = index and index + OWN_MAP_ROW or OWN_MAP_ROW
+  end,
+
+  key = function(self, key)
+    if BACK_KEYS[key] then
+      close(self)
+    elseif SELECT_KEYS[key] then
+      local picked = self.maps[self.cursor.map - OWN_MAP_ROW]
+      self.options:set('map', picked and picked.choice or OWN_MAP_CHOICE)
+      request(self, { type = 'save_options' })
+      close(self)
+      close(self)
+    else
+      move_cursor(self, 'map', key, #self.maps + OWN_MAP_ROW)
+    end
+  end,
+
+  view = function(self)
+    local mode, current = chosen_mode(self), chosen_map(self)
+    local rows = {
+      { label = "The mode's own", detail = mode.map, marked = current == nil },
+    }
+    for index, map in ipairs(self.maps) do
+      rows[index + OWN_MAP_ROW] = { label = map.label, detail = map.file, marked = map == current }
+    end
+    local view = list_view(self, 'map', ('MAP FOR %s'):format(mode.label:upper()), rows)
+    if #self.maps == 0 then
+      view.status = { tone = 'dim', text = 'No voxel maps are installed.' }
+    else
+      view.status = { tone = 'dim', text = "A picked map replaces the mode's own for solo flights." }
+    end
     return view
   end,
 }
@@ -606,7 +664,7 @@ end
 -- options:
 --   app            { name, tagline } shown on the splash screen
 --   version        this client's release (util/version.lua)
---   options        the pilot options; must define 'vehicle' and 'mode'
+--   options        the pilot options; must define 'vehicle', 'mode' and 'map'
 --   drones, modes, maps   the catalogue (util/catalogue.lua)
 --   default_port   game port assumed by direct connect
 --   list           { url, refresh_interval } of the published server list
@@ -641,6 +699,9 @@ function frontend.new(options)
   if not chosen_drone(self) or not chosen_mode(self) then
     error('frontend: the chosen vehicle or mode is missing from the catalogue', 2)
   end
+  if self.options:choice('map').map ~= nil and not chosen_map(self) then
+    error('frontend: the chosen map is missing from the catalogue', 2)
+  end
   open(self, options.splash == false and 'main' or 'splash')
   return self
 end
@@ -649,7 +710,7 @@ local function current(self)
   return SCREENS[self.stack[#self.stack]]
 end
 
--- The id of the screen on top: 'splash', 'main', 'drone', 'level', 'options',
+-- The id of the screen on top: 'splash', 'main', 'drone', 'level', 'map', 'options',
 -- 'multiplayer', 'servers', 'lan' or 'direct'.
 function Frontend:screen()
   return self.stack[#self.stack]

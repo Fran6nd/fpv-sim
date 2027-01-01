@@ -44,7 +44,7 @@ function dedicated.install(options)
     name = options.name or DEFAULT_NAME,
     port = port,
     mode = mode,
-    map = catalogue.map_name(modes.config(mode)),
+    map = options.map or catalogue.map_name(modes.config(mode)),
     version = release,
     players = 0,
     max_players = settings.max_players,
@@ -57,12 +57,13 @@ function dedicated.install(options)
 
   function lovr.load()
     host = server.new({
-      session = session.new({ mode = mode, settings = settings }),
+      session = session.new({ mode = mode, settings = settings, map = options.map }),
       transport = transport.listen(port, settings.max_players),
       settings = settings,
     })
     stepper = fixed_step.new(settings.tick_rate, settings.max_catchup_steps)
-    log.info("server %s up: mode '%s', UDP port %d, %d Hz", release, mode, port, settings.tick_rate)
+    log.info("server %s up: mode '%s' on %s, UDP port %d, %d Hz",
+      release, mode, announcement.map, port, settings.tick_rate)
 
     local problem
     responder, problem = lan.responder(settings.net.discovery, announce)

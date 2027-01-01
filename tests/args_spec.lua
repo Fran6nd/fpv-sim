@@ -6,6 +6,12 @@ describe('args', function()
     assert.are.same({ server = true, port = 5000, mode = 'delivery', ticks = 10 }, parsed)
   end)
 
+  it('takes the name of a map to fly', function()
+    assert.are.same({ mode = 'race', map = 'hills' }, args.parse({ '--mode', 'race', '--map', 'hills' }))
+    assert.has_error(function() args.parse({ '--map' }) end)
+    assert.matches('--map NAME', args.usage(), 1, true)
+  end)
+
   it('returns an empty table for no arguments', function()
     assert.are.same({}, args.parse({}))
     assert.are.same({}, args.parse(nil))

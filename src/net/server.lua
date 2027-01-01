@@ -101,7 +101,8 @@ local function handle_hello(self, client, message)
   local name = sanitize_name(message.name)
   client.player = session.add_player(self.session, name, message.vehicle)
   self.transport:send(client.peer, protocol.welcome(
-    client.player, self.session.mode.id, self.settings.tick_rate, self.net.snapshot_every), true)
+    client.player, self.session.mode.id, self.session.map, self.settings.tick_rate, self.net.snapshot_every),
+    true)
   log.info("player %d joined as '%s'", client.player, name)
 end
 

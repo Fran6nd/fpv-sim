@@ -103,14 +103,61 @@ describe('catalogue', function()
   end)
 
   describe('maps', function()
-    it('lists the voxel maps in assets/maps', function()
-      local maps = catalogue.maps(entries('assets/maps'), 'assets/maps')
-      assert.are.same({ { name = 'hills', file = 'assets/maps/hills.vxl' } }, maps)
+    local function map_options(names)
+      local choices = { { id = 'mode', label = "The mode's own" } }
+      for _, name in ipairs(names) do
+        choices[#choices + 1] = { id = name, label = name:upper(), map = name }
+      end
+      return options.new({ { key = 'map', label = 'Map', default = 'mode', choices = choices } })
+    end
+
+    local function placements(names)
+      local placed = {}
+      for _, name in ipairs(names) do
+        placed[name] = {
+          file = ('assets/maps/%s.vxl'):format(name), voxel_size = 1, origin = { x = 0, y = 64, z = 0 },
+        }
+      end
+      return placed
+    end
+
+    local function refuses(file_names, offered, placed, expected)
+      local ok, problem = pcall(catalogue.maps, file_names, 'assets/maps', map_options(offered), placements(placed))
+      assert.is_false(ok)
+      assert.matches(expected, problem, 1, true)
+    end
+
+    it('lists the voxel maps in assets/maps, each offered to the pilot and placed', function()
+      local maps = catalogue.maps(entries('assets/maps'), 'assets/maps', pilot_options(), require 'data.maps')
+      assert.are.same({ { name = 'hills', file = 'assets/maps/hills.vxl', choice = 'hills', label = 'Hills' } }, maps)
     end)
 
     it('skips files that are not maps and sorts the rest', function()
-      local maps = catalogue.maps({ 'notes.txt', 'ridge.vxl', 'canyon.vxl' }, 'assets/maps')
+      local names = { 'ridge', 'canyon' }
+      local maps = catalogue.maps({ 'notes.txt', 'ridge.vxl', 'canyon.vxl' }, 'assets/maps',
+        map_options(names), placements(names))
       assert.are.same({ 'canyon', 'ridge' }, { maps[1].name, maps[2].name })
+      assert.are.same({ 'CANYON', 'RIDGE' }, { maps[1].label, maps[2].label })
+    end)
+
+    it('fails loudly for a map file the pilot options do not offer', function()
+      refuses({ 'ridge.vxl', 'canyon.vxl' }, { 'ridge' }, { 'ridge', 'canyon' }, 'assets/maps/canyon.vxl')
+    end)
+
+    it('fails loudly for a map file data/maps.lua does not place', function()
+      refuses({ 'ridge.vxl' }, { 'ridge' }, {}, "needs an entry 'ridge' in data/maps.lua")
+    end)
+
+    it('fails loudly for a placement that names another file', function()
+      local placed = placements({ 'ridge' })
+      placed.ridge.file = 'assets/maps/other.vxl'
+      local ok, problem = pcall(catalogue.maps, { 'ridge.vxl' }, 'assets/maps', map_options({ 'ridge' }), placed)
+      assert.is_false(ok)
+      assert.matches('data/maps.lua', problem, 1, true)
+    end)
+
+    it('fails loudly for an offered map whose file is not installed', function()
+      refuses({ 'ridge.vxl' }, { 'ridge', 'canyon' }, { 'ridge', 'canyon' }, "offers 'canyon'")
     end)
   end)
 end)

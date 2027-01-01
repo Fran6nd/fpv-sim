@@ -29,8 +29,9 @@ The game opens on a splash screen, then the main menu: **Solo** starts an
 offline flight with the drone and level picked under **Drone** and **Level**,
 **Multiplayer** leads to the server list, LAN games and direct connect, and
 **Options** is the setup screen. Arrow keys move, `Enter` chooses, `Esc` goes
-back. Naming a flight on the command line (`--mode`, `--connect`, `--ticks`)
-skips the menus.
+back. **Level** picks the game mode and then the map to fly it on. Naming a
+flight on the command line (`--mode`, `--map`, `--connect`, `--ticks`) skips
+the menus.
 
 On macOS the build also downloads MoltenVK, the Vulkan driver the engine needs
 to open a window (pinned release, checksum verified), unless a Vulkan SDK is
@@ -58,6 +59,7 @@ field of view and tilt, on-screen display). `Esc` returns to the main menu.
 ```bash
 make lovr-server                          # build the headless engine, once
 make server ARGS="--mode delivery"        # host
+make server ARGS="--mode race --map hills"   # host a mode on a picked map
 make client ARGS="--connect 192.0.2.10"   # join
 ```
 
@@ -99,6 +101,8 @@ The voxel formats of Ace of Spades are read natively, in plain Lua:
   simulation collides with the voxels, on the headless server and in client
   prediction alike: vehicles land on them, slide along them and crash into
   them.
+  The client draws them from meshes it builds chunk by chunk during the first
+  seconds of a flight, nearest the pilot first.
 - **`.kv6` models** are parsed into the same voxel structure, and both formats
   can be turned into triangle meshes (`src/util/voxel_mesh.lua`).
 
@@ -119,9 +123,17 @@ its lowest level on the ground. Modes reach the terrain as `ctx.world.terrain`
 and ask `ctx.ground_height(x, z)` where the surface is. A mode without a `map`
 entry flies over the flat ground only.
 
+Any mode can also be flown on a map picked by name, which replaces the mode's
+own: in the **Level** menu for a solo flight, or with `--map NAME` for a
+server or a flight started from the command line. A server tells joining
+clients which map it picked, so they predict on the same terrain. The maps
+that can be picked and their placement are listed in `data/maps.lua`; a new
+one needs its `.vxl` file in `assets/maps/`, an entry there and a choice under
+the `map` option in `data/options.lua`.
+
 `assets/maps/hills.vxl` is a demo map: hills around a flat field with pillars,
-arches, a ring and a tower to fly through. The shipped modes do not use a map
-yet.
+arches, a ring and a tower to fly through. The shipped modes name no map of
+their own; picked, `hills` puts their courses on its field.
 
 ## Development
 

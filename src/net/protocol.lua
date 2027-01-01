@@ -1,7 +1,7 @@
 -- Wire protocol: message layouts shared by the server and the client.
 --
 --   HELLO     client -> server, reliable    version, pilot name, vehicle wanted
---   WELCOME   server -> client, reliable    player id, mode, tick rates
+--   WELCOME   server -> client, reliable    player id, mode, picked map, tick rates
 --   REJECT    server -> client, reliable    reason
 --   INPUT     client -> server, unreliable  newest snapshot held + recent inputs
 --   SNAPSHOT  server -> client, unreliable  last input applied + entity delta
@@ -12,7 +12,7 @@ local replication = require 'src.sim.replication'
 
 local protocol = {}
 
-protocol.VERSION = 1
+protocol.VERSION = 2
 
 protocol.HELLO = 1
 protocol.WELCOME = 2
@@ -23,6 +23,7 @@ protocol.STATE = 6
 
 protocol.MAX_NAME_LENGTH = 24
 
+local NO_MAP = ''
 local THROTTLE_STEPS = 255
 local STICK_STEPS = 32767
 
@@ -47,9 +48,11 @@ function protocol.hello(name, vehicle)
   return bytes.writer():u8(protocol.HELLO):u16(protocol.VERSION):str8(name):str8(vehicle):finish()
 end
 
-function protocol.welcome(player, mode, tick_rate, snapshot_every)
+-- map: name of the map the server picked over the mode's own (data/maps.lua),
+-- or nil; it travels as the empty string, which no map is named.
+function protocol.welcome(player, mode, map, tick_rate, snapshot_every)
   return bytes.writer()
-    :u8(protocol.WELCOME):u16(player):str8(mode):u16(tick_rate):u8(snapshot_every)
+    :u8(protocol.WELCOME):u16(player):str8(mode):str8(map or NO_MAP):u16(tick_rate):u8(snapshot_every)
     :finish()
 end
 
@@ -83,6 +86,13 @@ function protocol.state(encoded_state)
   return bytes.writer():u8(protocol.STATE):raw(encoded_state):finish()
 end
 
+local function picked_map(name)
+  if name == NO_MAP then
+    return nil
+  end
+  return name
+end
+
 local function stick(reader)
   return clamp(reader:i16() / STICK_STEPS, -1, 1)
 end
@@ -97,6 +107,7 @@ local DECODERS = {
       type = protocol.WELCOME,
       player = reader:u16(),
       mode = reader:str8(),
+      map = picked_map(reader:str8()),
       tick_rate = reader:u16(),
       snapshot_every = reader:u8(),
     }

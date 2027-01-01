@@ -3,8 +3,8 @@
 --
 -- The app starts in the frontend (ui/frontend.lua): splash screen, then the
 -- menus a flight is started from. Escape in a flight returns to them. Naming
--- a flight on the command line (--connect, --mode or --ticks) skips the
--- frontend and starts that flight at once.
+-- a flight on the command line (--connect, --mode, --map or --ticks) skips
+-- the frontend and starts that flight at once.
 --
 -- Output paths
 --   screen    the FPV view is rendered into the video target (render/video.lua)
@@ -81,7 +81,7 @@ local function new_frontend(cli, settings, pilot_options, with_splash)
     options = pilot_options,
     drones = catalogue.drones(files(KINDS_DIRECTORY), pilot_options, settings.world),
     modes = catalogue.modes(files(MODES_DIRECTORY), pilot_options),
-    maps = catalogue.maps(files(MAPS_DIRECTORY), MAPS_DIRECTORY),
+    maps = catalogue.maps(files(MAPS_DIRECTORY), MAPS_DIRECTORY, pilot_options, config.load('data.maps')),
     default_port = cli.port or settings.net.port,
     list = { url = servers.list_url, refresh_interval = servers.refresh_interval },
     fetch = http_fetch.start,
@@ -117,7 +117,7 @@ function client.install(cli)
   local settings = config.load('data.game', SETTINGS_SCHEMA)
   -- A flight named on the command line: no frontend first, and the process
   -- ends with an error if the flight cannot be joined.
-  local direct = cli.connect ~= nil or cli.mode ~= nil or cli.ticks ~= nil
+  local direct = cli.connect ~= nil or cli.mode ~= nil or cli.map ~= nil or cli.ticks ~= nil
   local name = cli.name or DEFAULT_NAME
   -- game is nil while the frontend is showing.
   local game, joining, front, pilot, stepper, display, target, pilot_options, menu
@@ -166,6 +166,10 @@ function client.install(cli)
     end
     if game.status == 'joined' then
       scene.draw(pass, game, vehicle)
+      local meshed = scene.terrain_progress()
+      if meshed then
+        display:line(('Building terrain %d%%'):format(meshed * 100))
+      end
       game.ctx.hud = display
       if game.mode.draw then
         game.mode.draw(game.ctx, pass)
@@ -217,9 +221,10 @@ function client.install(cli)
       math.tan(math.min(left, right)), math.tan(math.min(up, down)))
   end
 
-  local function start_solo(mode, vehicle)
-    log.info("solo flight: mode '%s', vehicle '%s'", mode, vehicle)
-    game = offline.new({ mode = mode, name = name, vehicle = vehicle, settings = settings })
+  -- map: name of the map to fly instead of the mode's own, or nil.
+  local function start_solo(mode, vehicle, map)
+    log.info("solo flight: mode '%s', vehicle '%s', map '%s'", mode, vehicle, map or "the mode's own")
+    game = offline.new({ mode = mode, name = name, vehicle = vehicle, settings = settings, map = map })
     stepper = nil
   end
 
@@ -245,6 +250,7 @@ function client.install(cli)
   local function leave_game()
     game:close()
     game = nil
+    scene.release_terrain()
     menu.open = false
   end
 
@@ -258,7 +264,7 @@ function client.install(cli)
   local REQUESTS = {
     solo = function(request)
       front:suspend()
-      start_solo(request.mode, request.vehicle)
+      start_solo(request.mode, request.vehicle, request.map)
     end,
     join = function(request)
       front:suspend()
@@ -320,7 +326,7 @@ function client.install(cli)
         error(('cannot connect to %s: %s'):format(server, problem), 0)
       end
     elseif direct then
-      start_solo(cli.mode or settings.default_mode, pilot_options:choice('vehicle').kind)
+      start_solo(cli.mode or settings.default_mode, pilot_options:choice('vehicle').kind, cli.map)
     end
   end
 
@@ -391,6 +397,7 @@ function client.install(cli)
     if game then
       game:close()
     end
+    scene.release_terrain()
     if front then
       front:suspend()
     end

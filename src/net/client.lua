@@ -11,11 +11,11 @@
 
 local config = require 'src.util.config'
 local context = require 'src.sim.context'
+local maps = require 'src.sim.maps'
 local modes = require 'src.modes'
 local protocol = require 'src.net.protocol'
 local quat = require 'src.util.quat'
 local replication = require 'src.sim.replication'
-local terrain = require 'src.sim.terrain'
 local world = require 'src.sim.world'
 
 local client = {}
@@ -48,6 +48,8 @@ function client.new(options)
     server = SERVER_PEER_UNKNOWN,
     player = nil,
     mode = nil,
+    -- Name of the map the server picked, nil when it flies the mode's own.
+    map = nil,
     ctx = nil,
     world = nil,
     dt = nil,
@@ -70,14 +72,12 @@ local function handle_welcome(self, message)
   self.mode = modes.load(message.mode)
   self.dt = 1 / message.tick_rate
   self.snapshot_interval = message.snapshot_every * self.dt
-  -- The mode's map is loaded from the same data files the server has, so
-  -- prediction collides with the terrain the server simulates.
+  -- The map is chosen the way the server chose it (the one it picked by name,
+  -- else the mode's own) and loaded from the same data files, so prediction
+  -- collides with the terrain the server simulates.
   local mode_config = modes.config(message.mode)
-  local voxel_terrain = nil
-  if mode_config.map ~= nil then
-    voxel_terrain = terrain.load(mode_config.map, 'data.modes.' .. message.mode)
-  end
-  self.world = world.new(self.settings.world, voxel_terrain)
+  self.map = message.map
+  self.world = world.new(self.settings.world, maps.terrain(message.mode, mode_config, message.map))
   self.ctx = context.new({
     world = self.world,
     config = mode_config,

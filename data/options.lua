@@ -34,6 +34,18 @@ return {
     },
   },
   {
+    -- The map of a solo flight; a server flies the map it was started with.
+    -- Every map in assets/maps/ has a choice here and a placement in
+    -- data/maps.lua.
+    key = 'map',
+    label = 'Solo map (from next flight)',
+    default = 'mode',
+    choices = {
+      { id = 'mode',  label = "The mode's own" },
+      { id = 'hills', label = 'Hills', map = 'hills' },
+    },
+  },
+  {
     key = 'keyboard',
     label = 'Keyboard flying',
     default = 'simple',
