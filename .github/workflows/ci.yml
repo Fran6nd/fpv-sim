@@ -36,7 +36,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build python3 xorg-dev
+          sudo apt-get install -y build-essential cmake ninja-build python3 xorg-dev libx11-xcb-dev
       - name: Build the trimmed engine
         run: make lovr-server
       - name: Run the headless server
