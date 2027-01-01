@@ -112,7 +112,7 @@ make server-check           # prove the headless target runs
 make check                  # both; what CI requires
 ```
 
-`<lovr> . --help`-style options are listed in `src/util/args.lua`.
+Command-line options are defined in `src/util/args.lua`.
 
 `conf.lua` reads the profile and disables modules for the server:
 
