@@ -71,12 +71,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The trimmed headless server ships for Linux and macOS. On Windows the
-        # server runs on the full engine with the server profile; a Windows
-        # server bundle is not published yet.
-        os: [ubuntu-24.04, macos-14]
+        # The trimmed headless server bundle is published for Linux. macOS
+        # runners are unavailable on this account, and on Windows the server
+        # runs on the full engine with the server profile; both are built
+        # locally rather than in CI.
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-14' }}
     defaults:
       run:
         shell: bash
@@ -85,16 +85,9 @@ jobs:
         with:
           submodules: recursive
       - name: Install build dependencies (Linux)
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build python3 xorg-dev libx11-xcb-dev
-      - name: Install build dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: brew install cmake ninja
-      - name: Select the Visual Studio generator (Windows)
-        if: runner.os == 'Windows'
-        run: echo 'GENERATOR=Visual Studio 17 2022' >> "$GITHUB_ENV"
       - name: Stamp the version
         run: |
           IFS=. read -r y m d b <<<"${{ needs.version.outputs.version }}"
