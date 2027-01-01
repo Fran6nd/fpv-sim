@@ -5,18 +5,28 @@
 -- what state the link is in. The helper does the work of preparing the goggles
 -- and carrying the video; this only starts and stops it and reports progress.
 --
--- All process work goes through a `runner` so the state machine is testable
--- without launching anything. The default runner (src/bridge/process.lua) runs
--- real programs; tests pass a fake one.
+-- While the link is streaming it also produces the video the helper forwards:
+-- the FPV video target is encoded to H.264 and sent as RTP over UDP to the
+-- configured host and port (see data/input/goggles.lua for the wire format).
+-- The client calls capture() after drawing each frame and poll() once per
+-- update; both do nothing while the link is stopped.
+--
+-- All process work goes through a `runner`, and all encoding through an
+-- `encoder`, so the state machine is testable without launching anything. The
+-- defaults (src/bridge/process.lua, src/bridge/goggles_encoder.lua) run real
+-- programs and the native encoder; tests pass fakes.
 --
 -- States (link:status() returns these):
 --   configured   false when `helper` is empty; the link is unavailable
 --   goggles      'unknown' | 'ready' | 'absent'   last detect() result
 --   receiver     'unknown' | 'installing' | 'installed' | 'failed'
 --   stream       'stopped' | 'streaming'
+--   video        while streaming: frames captured, delivered and skipped, and
+--                the last video problem if any; nil while stopped
 --   message      last human-readable line for the setup screen
 
 local config = require 'src.util.config'
+local video_feed = require 'src.bridge.video_feed'
 
 local goggles_link = {}
 
@@ -43,10 +53,11 @@ local function check_args(source, name, args)
   end
 end
 
--- settings: a data/input/goggles.lua table. runner: a process runner (optional;
--- the real one is used when omitted). video: a function returning the current
--- width, height for the feed (the setup screen's video format).
-function goggles_link.new(settings, video, runner)
+-- settings: a data/input/goggles.lua table. video: a function returning the
+-- current width, height for the feed (the setup screen's video format).
+-- runner: a process runner; encoder: a video encoder module. Both are optional
+-- and the real ones are used when omitted.
+function goggles_link.new(settings, video, runner, encoder)
   config.validate('data.input.goggles', settings, SCHEMA)
   for _, name in ipairs({ 'detect_args', 'install_args', 'stream_args' }) do
     check_args('data.input.goggles', name, settings[name])
@@ -55,9 +66,11 @@ function goggles_link.new(settings, video, runner)
     settings = settings,
     video = video,
     runner = runner or require 'src.bridge.process',
+    encoder = encoder or require 'src.bridge.goggles_encoder',
     goggles = 'unknown',
     receiver = 'unknown',
     stream_handle = nil,
+    feed = nil,
     message = settings.helper == '' and 'Set the helper path in data/input/goggles.lua' or 'Ready',
   }, Link)
 end
@@ -130,9 +143,30 @@ function Link:install_receiver()
   return false, output
 end
 
--- Starts forwarding the app's video to the goggles. The video source itself
--- (the encoded stream the helper reads) is produced elsewhere; this only starts
--- the helper. Returns true, or false and a reason.
+-- Opens the encoder for the current video format and the configured endpoint.
+-- Returns the feed that captures frames into it, or nil and a reason.
+local function start_feed(self)
+  local width, height = self.video()
+  local settings = self.settings
+  local stream, problem = self.encoder.start(
+    width, height, settings.fps, settings.bitrate_kbps, settings.host, settings.port)
+  if not stream then
+    return nil, problem
+  end
+  return video_feed.new(stream, settings.fps)
+end
+
+local function stop_feed(self)
+  if self.feed then
+    self.feed:close()
+    self.feed.stream:stop()
+    self.feed = nil
+  end
+end
+
+-- Starts forwarding the app's video to the goggles: opens the video encoder,
+-- then starts the helper that forwards its stream. Returns true, or false and
+-- a reason; on failure nothing is left running.
 function Link:start_stream()
   if not require_configured(self) then
     return false, self.message
@@ -140,17 +174,25 @@ function Link:start_stream()
   if self.stream_handle then
     return true
   end
+  local feed, problem = start_feed(self)
+  if not feed then
+    self.message = 'Could not start the video encoder: ' .. tostring(problem)
+    return false, problem
+  end
   local handle, err = self.runner.spawn(self:command(self.settings.stream_args))
   if not handle then
+    feed.stream:stop()
     self.message = 'Could not start the link: ' .. tostring(err)
     return false, err
   end
+  self.feed = feed
   self.stream_handle = handle
   self.message = 'Link running'
   return true
 end
 
 function Link:stop_stream()
+  stop_feed(self)
   if self.stream_handle then
     self.runner.stop(self.stream_handle)
     self.stream_handle = nil
@@ -158,8 +200,9 @@ function Link:stop_stream()
   end
 end
 
--- True while the streaming helper is still alive. Clears the handle and notes
--- the exit if the helper has quit on its own (goggles unplugged, for example).
+-- True while the streaming helper is still alive. Clears the handle, stops the
+-- encoder and notes the exit if the helper has quit on its own (goggles
+-- unplugged, for example).
 function Link:is_streaming()
   if not self.stream_handle then
     return false
@@ -167,9 +210,41 @@ function Link:is_streaming()
   if self.runner.running(self.stream_handle) then
     return true
   end
+  stop_feed(self)
   self.stream_handle = nil
   self.message = 'Link ended'
   return false
+end
+
+-- Offers the frame just drawn into `texture` (the FPV video target) to the
+-- feed at time `now` in seconds. Returns true when a capture was started, in
+-- which case the caller flushes its graphics work so the capture runs now.
+-- The texture is only used during this call.
+function Link:capture(texture, now)
+  if not self.feed then
+    return false
+  end
+  return self.feed:capture(texture, now)
+end
+
+-- Sends the captured frames that are ready to the encoder. Call once per
+-- update.
+function Link:poll()
+  if self.feed then
+    self.feed:deliver()
+  end
+end
+
+local function video_status(feed)
+  if not feed then
+    return nil
+  end
+  return {
+    captured = feed.captured,
+    delivered = feed.delivered,
+    skipped = feed.skipped,
+    problem = feed.problem,
+  }
 end
 
 function Link:status()
@@ -178,6 +253,7 @@ function Link:status()
     goggles = self.goggles,
     receiver = self.receiver,
     stream = self:is_streaming() and 'streaming' or 'stopped',
+    video = video_status(self.feed),
     message = self.message,
   }
 end

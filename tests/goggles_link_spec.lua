@@ -33,6 +33,49 @@ local function fake_runner()
   return self
 end
 
+-- A fake encoder: start() hands back a stream that records the frames pushed
+-- to it, unless `problem` is set, in which case it refuses to start.
+local function fake_encoder()
+  local self = { started = {}, streams = {}, problem = nil }
+  function self.start(width, height, fps, bitrate_kbps, host, port)
+    if self.problem then
+      return nil, self.problem
+    end
+    self.started[#self.started + 1] = {
+      width = width, height = height, fps = fps, bitrate_kbps = bitrate_kbps, host = host, port = port,
+    }
+    local stream = { width = width, height = height, frames = {}, stopped = false }
+    function stream:push(pixels, stride, time)
+      self.frames[#self.frames + 1] = { pixels = pixels, stride = stride, time = time }
+      return true
+    end
+    function stream:stop()
+      self.stopped = true
+    end
+    self.streams[#self.streams + 1] = stream
+    return stream
+  end
+  return self
+end
+
+-- A fake video target texture whose readbacks complete at once.
+local function fake_texture(width, height)
+  local texture = { readbacks = 0 }
+  function texture:newReadback()
+    self.readbacks = self.readbacks + 1
+    local image = {}
+    function image:getDimensions() return width, height end
+    function image:getFormat() return 'rgba8' end
+    function image:getPointer() return 'pixels' end
+    local readback = {}
+    function readback:isComplete() return true end
+    function readback:getImage() return image end
+    function readback:release() end
+    return readback
+  end
+  return texture
+end
+
 local function settings(overrides)
   local s = {
     helper = '/opt/goggles/link',
@@ -53,15 +96,15 @@ local function video() return 1280, 720 end
 
 describe('goggles link', function()
   it('validates its settings', function()
-    assert.has_error(function() goggles_link.new({ helper = '/x' }, video, fake_runner()) end)
+    assert.has_error(function() goggles_link.new({ helper = '/x' }, video, fake_runner(), fake_encoder()) end)
     assert.has_error(function()
-      goggles_link.new(settings({ detect_args = { 1 } }), video, fake_runner())
+      goggles_link.new(settings({ detect_args = { 1 } }), video, fake_runner(), fake_encoder())
     end)
   end)
 
   it('is unavailable until a helper is configured', function()
     local runner = fake_runner()
-    local link = goggles_link.new(settings({ helper = '' }), video, runner)
+    local link = goggles_link.new(settings({ helper = '' }), video, runner, fake_encoder())
     assert.is_false(link:is_configured())
     assert.are.equal('unavailable', link:detect())
     assert.is_false((link:install_receiver()))
@@ -72,7 +115,7 @@ describe('goggles link', function()
 
   it('builds commands from the helper path, video format and endpoint', function()
     local runner = fake_runner()
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     link:start_stream()
     assert.are.same({
       '/opt/goggles/link', 'stream', '--size', '1280x720', '--fps', '60',
@@ -81,14 +124,14 @@ describe('goggles link', function()
   end)
 
   it('rejects an unknown token in a command', function()
-    local link = goggles_link.new(settings({ detect_args = { '--bogus', '{nope}' } }), video, fake_runner())
+    local link = goggles_link.new(settings({ detect_args = { '--bogus', '{nope}' } }), video, fake_runner(), fake_encoder())
     assert.has_error(function() link:detect() end)
   end)
 
   it('reports goggles ready or absent from detect', function()
     local runner = fake_runner()
     runner.run_results = { { ok = true, output = 'ok', code = 0 } }
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     assert.are.equal('ready', link:detect())
     assert.are.equal('ready', link:status().goggles)
 
@@ -100,7 +143,7 @@ describe('goggles link', function()
 
   it('installs the receiver and tracks the outcome', function()
     local runner = fake_runner()
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     assert.are.equal('unknown', link:status().receiver)
 
     runner.run_results = { { ok = true, output = 'done', code = 0 } }
@@ -112,7 +155,7 @@ describe('goggles link', function()
   it('surfaces the helper output when the install fails', function()
     local runner = fake_runner()
     runner.run_results = { { ok = false, output = 'root failed: locked\ntrace', code = 3 } }
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     local ok, output = link:install_receiver()
     assert.is_false(ok)
     assert.are.equal('root failed: locked\ntrace', output)
@@ -123,7 +166,7 @@ describe('goggles link', function()
 
   it('starts and stops the streaming helper', function()
     local runner = fake_runner()
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     assert.are.equal('stopped', link:status().stream)
 
     assert.is_true((link:start_stream()))
@@ -137,7 +180,7 @@ describe('goggles link', function()
 
   it('does not start a second streaming helper while one runs', function()
     local runner = fake_runner()
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     link:start_stream()
     link:start_stream()
     assert.are.equal(1, #runner.handles)
@@ -145,7 +188,7 @@ describe('goggles link', function()
 
   it('notices when the streaming helper exits on its own', function()
     local runner = fake_runner()
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     link:start_stream()
     runner.handles[1].alive = false
     assert.is_false(link:is_streaming())
@@ -156,7 +199,7 @@ describe('goggles link', function()
   it('reports a spawn failure instead of claiming the link started', function()
     local runner = fake_runner()
     runner.spawn_ok = false
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     local ok, err = link:start_stream()
     assert.is_false(ok)
     assert.are.equal('spawn refused', err)
@@ -165,7 +208,7 @@ describe('goggles link', function()
 
   it('closes by stopping the stream', function()
     local runner = fake_runner()
-    local link = goggles_link.new(settings(), video, runner)
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
     link:start_stream()
     link:close()
     assert.is_false(runner.handles[1].alive)
@@ -174,14 +217,93 @@ describe('goggles link', function()
   it('uses the live video format for the command', function()
     local runner = fake_runner()
     local size = { w = 1920, h = 1080 }
-    local link = goggles_link.new(settings(), function() return size.w, size.h end, runner)
+    local link = goggles_link.new(settings(), function() return size.w, size.h end, runner, fake_encoder())
     link:start_stream()
     assert.are.equal('1920x1080', runner.commands[1][4])
   end)
 
+  it('opens the encoder with the video format, rate and endpoint', function()
+    local encoder = fake_encoder()
+    local link = goggles_link.new(settings(), video, fake_runner(), encoder)
+    assert.is_true((link:start_stream()))
+    assert.are.same({
+      width = 1280, height = 720, fps = 60, bitrate_kbps = 8000, host = '127.0.0.1', port = 8554,
+    }, encoder.started[1])
+  end)
+
+  it('does not start the helper when the encoder cannot start', function()
+    local runner, encoder = fake_runner(), fake_encoder()
+    encoder.problem = 'no encoder here'
+    local link = goggles_link.new(settings(), video, runner, encoder)
+    local ok, reason = link:start_stream()
+    assert.is_false(ok)
+    assert.are.equal('no encoder here', reason)
+    assert.are.equal(0, #runner.commands)
+    assert.are.equal('stopped', link:status().stream)
+    assert.matches('no encoder here', link:status().message)
+  end)
+
+  it('stops the encoder when the helper cannot start', function()
+    local runner, encoder = fake_runner(), fake_encoder()
+    runner.spawn_ok = false
+    local link = goggles_link.new(settings(), video, runner, encoder)
+    assert.is_false((link:start_stream()))
+    assert.is_true(encoder.streams[1].stopped)
+    assert.is_nil(link:status().video)
+  end)
+
+  it('feeds captured frames to the encoder while streaming', function()
+    local encoder = fake_encoder()
+    local link = goggles_link.new(settings(), video, fake_runner(), encoder)
+    local texture = fake_texture(1280, 720)
+
+    assert.is_false(link:capture(texture, 0))
+    link:poll()
+    assert.are.equal(0, texture.readbacks)
+
+    link:start_stream()
+    assert.is_true(link:capture(texture, 1.0))
+    link:poll()
+    local frames = encoder.streams[1].frames
+    assert.are.equal(1, #frames)
+    assert.are.same({ pixels = 'pixels', stride = 1280 * 4, time = 1.0 }, frames[1])
+    assert.are.same({ captured = 1, delivered = 1, skipped = 0 }, link:status().video)
+  end)
+
+  it('stops the encoder with the stream', function()
+    local encoder = fake_encoder()
+    local link = goggles_link.new(settings(), video, fake_runner(), encoder)
+    link:start_stream()
+    link:stop_stream()
+    assert.is_true(encoder.streams[1].stopped)
+    assert.is_false(link:capture(fake_texture(1280, 720), 2.0))
+    assert.is_nil(link:status().video)
+  end)
+
+  it('stops the encoder when the helper exits on its own', function()
+    local runner, encoder = fake_runner(), fake_encoder()
+    local link = goggles_link.new(settings(), video, runner, encoder)
+    link:start_stream()
+    runner.handles[1].alive = false
+    assert.is_false(link:is_streaming())
+    assert.is_true(encoder.streams[1].stopped)
+  end)
+
+  it('opens a new encoder at the new size after a restart', function()
+    local encoder = fake_encoder()
+    local size = { w = 1280, h = 720 }
+    local link = goggles_link.new(settings(), function() return size.w, size.h end, fake_runner(), encoder)
+    link:start_stream()
+    link:stop_stream()
+    size.w, size.h = 1920, 1080
+    link:start_stream()
+    assert.are.equal(1920, encoder.started[2].width)
+    assert.are.equal(1080, encoder.started[2].height)
+  end)
+
   it('accepts the shipped goggles configuration', function()
     assert.has_no.errors(function()
-      goggles_link.new(require 'data.input.goggles', video, fake_runner())
+      goggles_link.new(require 'data.input.goggles', video, fake_runner(), fake_encoder())
     end)
   end)
 end)

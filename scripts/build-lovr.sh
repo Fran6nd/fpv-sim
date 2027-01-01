@@ -132,4 +132,10 @@ if [ "$target" = client ] && [ "$(uname -s)" = Darwin ] && [ -z "${VULKAN_SDK:-}
   bash "$repo_root/scripts/fetch-moltenvk.sh" "$(dirname "$exe")"
 fi
 
+# The client also carries the goggles video encoder, built next to it. The
+# server never builds or loads it.
+if [ "$target" = client ]; then
+  bash "$repo_root/scripts/build-goggles-encoder.sh"
+fi
+
 echo "$exe"
