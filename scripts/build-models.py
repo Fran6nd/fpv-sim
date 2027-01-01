@@ -53,6 +53,7 @@ TRIANGLES = 4
 MATERIALS = [
     ('carbon', (0.022, 0.023, 0.027, 1.0), 0.1, 0.55),
     ('shell_dark', (0.075, 0.078, 0.088, 1.0), 0.0, 0.70),
+    ('shell_light', (0.125, 0.128, 0.138, 1.0), 0.0, 0.80),
     ('accent', (1.000, 1.000, 1.000, 1.0), 0.0, 0.60),
     ('metal', (0.620, 0.640, 0.670, 1.0), 0.9, 0.35),
     ('motor', (0.055, 0.055, 0.065, 1.0), 0.6, 0.45),
@@ -268,6 +269,7 @@ BLADE_STATIONS = 10
 BLADE_THICKNESS = 0.12          # of the local chord
 BLADE_MIN_THICKNESS = 0.0007    # m
 BLADE_MAX_PITCH = math.radians(38)
+BLADE_TIP_START = 0.78          # of the blade's length, where a coloured tip begins
 
 
 def interpolate(table, t):
@@ -277,14 +279,15 @@ def interpolate(table, t):
     return table[-1][1]
 
 
-def blade(radius, hub_radius, chord, pitch):
+def blade(radius, hub_radius, chord, pitch, first=0.0, last=1.0):
     """One propeller blade along +X, twisted so that every section advances
     `pitch` metres per turn. It suits a propeller turning counter-clockwise
-    seen from above: the leading edge faces -Z and sits higher."""
+    seen from above: the leading edge faces -Z and sits higher. `first` and
+    `last` keep only that stretch of the blade, as fractions of its length."""
     root = hub_radius * 0.6
     rings = []
     for station in range(BLADE_STATIONS + 1):
-        t = station / BLADE_STATIONS
+        t = first + (last - first) * station / BLADE_STATIONS
         reach = root + t * (radius - root)
         local_chord = chord * interpolate(BLADE_CHORD, t)
         thickness = max(local_chord * BLADE_THICKNESS, BLADE_MIN_THICKNESS)
@@ -297,15 +300,25 @@ def blade(radius, hub_radius, chord, pitch):
     return loft(rings)
 
 
-def add_propeller(model, material, x, y, z, radius, hub_radius, chord, pitch, spin, phase):
+def add_propeller(model, material, x, y, z, radius, hub_radius, chord, pitch, spin, phase,
+                  tip_material=None):
     """Three blades and a hub centred at (x, y, z), plus a faint disc that
     suggests the blur of a spinning propeller. spin is +1 for counter-clockwise
-    seen from above, -1 for clockwise."""
+    seen from above, -1 for clockwise. With a tip material, the outer end of
+    every blade is made of it."""
     at = translate(x, y, z)
     handed = scale(1, 1, spin)
-    one = blade(radius, hub_radius, chord, pitch)
+    if tip_material is None:
+        sections = [(material, blade(radius, hub_radius, chord, pitch))]
+    else:
+        sections = [
+            (material, blade(radius, hub_radius, chord, pitch, 0.0, BLADE_TIP_START)),
+            (tip_material, blade(radius, hub_radius, chord, pitch, BLADE_TIP_START, 1.0)),
+        ]
     for index in range(3):
-        model.add(material, one, handed, rotate_y(phase + index * 2 * math.pi / 3), at)
+        turned = rotate_y(phase + index * 2 * math.pi / 3)
+        for section_material, section in sections:
+            model.add(section_material, section, handed, turned, at)
     hub_height = chord * 0.55
     model.add(material, cylinder(hub_radius, hub_height, 16), at)
     model.add('metal', cylinder(hub_radius * 0.55, hub_height * 0.5, 6), translate(0, hub_height * 0.7, 0), at)
@@ -457,84 +470,112 @@ def bar(ax, az, bx, bz, width, bottom, top):
 
 def build_gimbal_camera():
     """The tilting camera of the ducted cinewhoop, drawn around its pivot: a
-    ribbed block carrying a wide lens barrel that looks toward -Z."""
+    block with cooling ribs on top and a trunnion on either side, carrying a
+    short, wide lens barrel that looks toward -Z."""
     model = Model()
     model.add('motor', hull([
-        (-0.0100, 0.026, -0.0105, 0.0105, 0.005),
-        (-0.0075, 0.030, -0.0125, 0.0125, 0.006),
-        (0.0070, 0.030, -0.0125, 0.0125, 0.006),
-        (0.0095, 0.026, -0.0105, 0.0105, 0.005),
+        (-0.0090, 0.024, -0.0100, 0.0100, 0.005),
+        (-0.0065, 0.028, -0.0120, 0.0120, 0.006),
+        (0.0060, 0.028, -0.0120, 0.0120, 0.006),
+        (0.0085, 0.024, -0.0100, 0.0100, 0.005),
     ], steps=4))
-    for index in range(6):
-        model.add('rubber', box(0.022, 0.0012, 0.0012), translate(0, 0.0129, -0.0055 + index * 0.0022))
+    for index in range(7):
+        model.add('rubber', box(0.0009, 0.0012, 0.0075), translate(-0.0066 + index * 0.0022, 0.0124, 0.0015))
     for side in (-1, 1):
-        model.add('rubber', cylinder(0.0055, 0.005, 14), rotate_z(math.pi / 2), translate(side * 0.017, 0, 0))
+        model.add('rubber', cylinder(0.0055, 0.004, 14), rotate_z(math.pi / 2), translate(side * 0.0150, 0, 0))
     facing = rotate_x(math.pi / 2)
-    model.add('rubber', cylinder(0.0115, 0.009, 24), facing, translate(0, -0.001, -0.0140))
-    model.add('motor', cylinder(0.0095, 0.002, 24), facing, translate(0, -0.001, -0.0190))
-    model.add('lens', cylinder(0.0062, 0.0008, 24), facing, translate(0, -0.001, -0.0203))
+    model.add('rubber', cylinder(0.0105, 0.005, 24), facing, translate(0, -0.001, -0.0110))
+    model.add('motor', cylinder(0.0090, 0.0015, 24), facing, translate(0, -0.001, -0.01425))
+    model.add('lens', cylinder(0.0060, 0.0008, 24), facing, translate(0, -0.001, -0.0154))
     return model
 
 
 def build_avata2():
-    """Low, flat ducted cinewhoop in the proportions of the DJI Avata 2:
-    185 x 212 x 64 mm. Thin guard rims around four 75.66 mm props, joined to a
-    slim flat-topped body; a tilting camera hangs between two pillars at the
-    nose and the battery forms the raised tail."""
+    """Ducted cinewhoop in the proportions of the DJI Avata 2: 212 mm wide,
+    185 mm long, 64 mm tall. Four full-circle prop guards at the corners of a
+    near-square outline, fused where they meet; a slim faceted body, waisted
+    in the middle, runs between them. Each motor stands at the centre of its
+    guard on two struts from the body. The tilting camera hangs between two
+    prongs at the nose and the battery fills the tail."""
     model = Model()
-    width, depth, height = 0.185, 0.212, 0.064
+    width, depth, height = 0.212, 0.185, 0.064
     top, bottom = height / 2, -height / 2
-    rim_outer, rim_wall = 0.045, 0.0036
-    rim_top, rim_bottom = -0.001, -0.023
-    duct_x = width / 2 - rim_outer
-    duct_z = depth / 2 - rim_outer
-    deck = 0.019                                # flat top of the body
-    belly = -0.010                              # underside, clear of the props
+    duct_outer, duct_inner = 0.0465, 0.0386      # clears the 75.66 mm props
+    duct_top, duct_bottom = 0.002, -0.027
+    duct_x = width / 2 - duct_outer
+    duct_z = depth / 2 - duct_outer
+    deck = 0.0300                               # flat top of the body
+    belly = -0.0290
+    strut_bottom, strut_top = duct_bottom, duct_bottom + 0.004
+    web_bottom, web_top = duct_bottom + 0.003, duct_top - 0.0015
 
-    section = rounded_rectangle(rim_wall, rim_top - rim_bottom, rim_wall * 0.49)
-    profile = [(rim_outer - rim_wall / 2 + x, (rim_top + rim_bottom) / 2 + y) for x, y in section]
-    rim = lathe(profile, 48, closed_profile=True)
-    web = slab(duct_web_outline(duct_x, duct_z, rim_outer - 0.001, 0.017), rim_bottom + 0.003, rim_top - 0.003)
+    wall = duct_outer - duct_inner
+    section = rounded_rectangle(wall, duct_top - duct_bottom, wall * 0.49, steps=4)
+    profile = [((duct_outer + duct_inner) / 2 + x, (duct_top + duct_bottom) / 2 + y) for x, y in section]
+    duct = lathe(profile, 64, closed_profile=True)
+    web = slab(duct_web_outline(duct_x, duct_z, duct_outer - 0.001, 0.027), web_bottom, web_top)
+    # Fills the corner between the body's waist and a guard, leaving a
+    # four-sided opening between the body and the webbing.
+    gusset = slab([(0.0190, 0.0110), (0.0325, 0.0045), (0.0340, 0.0120), (0.0190, 0.0240)], web_bottom, web_top)
 
-    arm_bottom, arm_top = bottom, bottom + 0.004
     for side in (-1, 1):
         model.add('shell_dark', web, scale(side, 1, 1))
+        # Fillets from the nose prongs and from the tail into the guards.
+        model.add('shell_dark', bar(side * 0.0200, -0.0810, side * 0.0273, -0.0760, 0.010, web_bottom, web_top))
+        model.add('shell_dark', bar(side * 0.0160, 0.0700, side * 0.0300, 0.0800, 0.007, web_bottom, web_top))
         for fore in (-1, 1):
             x, z = side * duct_x, fore * duct_z
-            model.add('shell_dark', rim, translate(x, 0, z))
-            model.add('shell_dark', bar(0, fore * 0.030, x, z, 0.007, arm_bottom, arm_top))
-            model.add('shell_dark', bar(side * 0.018, fore * 0.088, x, z, 0.005, arm_bottom, arm_top))
-            model.add('shell_dark', cylinder(0.012, arm_top - arm_bottom, 20),
-                      translate(x, (arm_bottom + arm_top) / 2, z))
-            add_motor(model, x, arm_top, z, 0.021, 0.010)
-            add_propeller(model, 'prop', x, arm_top + 0.012, z, 0.03783, 0.005, 0.014, 0.070,
-                          side * fore, math.radians(25) * side)
+            model.add('shell_dark', duct, translate(x, 0, z))
+            model.add('shell_dark', gusset, scale(side, 1, fore))
+            for root in (0.0530, 0.0200):
+                model.add('shell_dark', bar(side * 0.0180, fore * root, x, z, 0.0045, strut_bottom, strut_top))
+            model.add('shell_dark', cylinder(0.0120, strut_top - strut_bottom, 24),
+                      translate(x, (strut_bottom + strut_top) / 2, z))
+            add_motor(model, x, strut_top, z, 0.021, 0.010)
+            model.add('signal', lathe([(0.0052, 0.0089), (0.0052, 0.0101), (0.0070, 0.0099), (0.0070, 0.0087)],
+                                      24, closed_profile=True), translate(x, strut_top, z))
+            add_propeller(model, 'prop', x, strut_top + 0.012, z, 0.03783, 0.005, 0.014, 0.070,
+                          side * fore, math.radians(25) * side, tip_material='accent')
 
-    # Keel under the body, the body itself, and the battery as the raised tail.
-    model.add('shell_dark', rounded_box(0.018, belly - bottom, 0.184, 0.005), translate(0, (belly + bottom) / 2, 0.004))
+    # Body: chamfered sections, widest at the shoulders and the tail.
     model.add('shell_dark', hull([
-        (-0.0790, 0.046, 0.0070, deck - 0.0030, 0.004),
-        (-0.0700, 0.050, 0.0060, deck, 0.005),
-        (-0.0660, 0.050, belly, deck, 0.006),
-        (0.0500, 0.052, belly, deck, 0.006),
-    ], steps=4))
-    model.add('accent', rounded_box(0.040, 0.0016, 0.098, 0.006), translate(0, deck + 0.0002, -0.014))
-    model.add('battery', hull([
-        (0.0440, 0.048, belly, deck + 0.0040, 0.006),
-        (0.0500, 0.054, belly - 0.002, top - 0.0010, 0.007),
-        (0.0990, 0.054, belly - 0.002, top, 0.007),
-        (0.1060, 0.046, belly + 0.002, top - 0.0050, 0.006),
-    ], steps=4))
-    for index in range(4):
-        model.add('pale', box(0.004, 0.0006, 0.003), translate(-0.0105 + index * 0.007, top - 0.0002, 0.090))
+        (-0.0660, 0.040, -0.0200, 0.0215, 0.006),
+        (-0.0580, 0.046, -0.0260, 0.0255, 0.007),
+        (-0.0480, 0.042, belly, deck, 0.007),
+        (-0.0100, 0.040, belly, deck, 0.007),
+        (0.0500, 0.042, belly, deck, 0.007),
+        (0.0600, 0.046, belly, deck, 0.007),
+        (0.0680, 0.044, belly + 0.004, deck - 0.002, 0.007),
+        (0.0740, 0.036, belly + 0.012, deck - 0.010, 0.006),
+    ], steps=1))
+    for z in (-0.0300, 0.0400):
+        model.add('rubber', rounded_box(0.012, belly - bottom, 0.030, 0.003), translate(0, (belly + bottom) / 2, z))
 
-    # Camera bay: two pillars with warning strips, a sill, and the camera.
-    pillar_z = -0.0820
+    # Top deck: the raised battery cover, a control strip with two buttons
+    # behind it, a plain badge plate, and the battery latch at the tail.
+    model.add('rubber', rounded_box(0.0262, 0.0008, 0.0752, 0.0036), translate(0, deck, -0.0090))
+    model.add('shell_light', rounded_box(0.0250, top - deck, 0.0640, 0.0030), translate(0, (top + deck) / 2, -0.0140))
+    model.add('battery', rounded_box(0.0250, 0.0010, 0.0100, 0.0030), translate(0, deck + 0.0005, 0.0235))
     for side in (-1, 1):
-        model.add('shell_dark', rounded_box(0.008, 0.040, 0.012, 0.002), translate(side * 0.0240, -0.006, pillar_z))
-        model.add('signal', rounded_box(0.0084, 0.030, 0.007, 0.0025), translate(side * 0.0246, -0.008, pillar_z - 0.0040))
-    model.add('shell_dark', rounded_box(0.054, 0.005, 0.014, 0.002), translate(0, -0.0245, pillar_z))
-    model.add_child('camera', build_gimbal_camera(), (0.0, -0.0050, -0.0845), math.radians(10))
+        model.add('rubber', cylinder(0.0022, 0.0012, 16), translate(side * 0.0070, deck + 0.0010, 0.0235))
+        model.add('metal', cylinder(0.0010, 0.0016, 10), translate(side * 0.0070, deck + 0.0010, 0.0235))
+    model.add('shell_light', rounded_box(0.0140, 0.0008, 0.0070, 0.0015), translate(0, deck + 0.0002, 0.0440))
+    model.add('battery', rounded_box(0.0280, 0.0240, 0.0040, 0.0015), translate(0, 0.0, 0.0735))
+    for side in (-1, 1):
+        model.add('metal', box(0.0030, 0.0030, 0.0020), translate(side * 0.0100, 0.0125, 0.0745))
+
+    # Camera bay: two prongs with orange tips, a sill, and the camera.
+    prong = hull([
+        (-0.0915, 0.0050, -0.0100, 0.0100, 0.0020),
+        (-0.0880, 0.0070, -0.0180, 0.0160, 0.0025),
+        (-0.0660, 0.0090, -0.0220, 0.0210, 0.0030),
+        (-0.0560, 0.0090, -0.0240, 0.0230, 0.0030),
+    ], steps=1)
+    for side in (-1, 1):
+        model.add('shell_dark', prong, translate(side * 0.0194, 0, 0))
+        model.add('signal', rounded_box(0.0036, 0.0050, 0.0050, 0.0012), translate(side * 0.0194, 0.0145, -0.0875))
+    model.add('shell_dark', rounded_box(0.0340, 0.0040, 0.0120, 0.0020), translate(0, -0.0200, -0.0740))
+    model.add_child('camera', build_gimbal_camera(), (0.0, 0.0020, -0.0780), math.radians(10))
     return model
 
 
@@ -615,7 +656,7 @@ def build_parcel():
 # name -> builder, expected outer size in metres (x, y, z; None = not checked).
 MODELS = [
     ('quad5', build_quad5, None),
-    ('avata2', build_avata2, (0.185, 0.064, 0.212)),
+    ('avata2', build_avata2, (0.212, 0.064, 0.186)),
     ('ten_inch', build_ten_inch, None),
     ('parcel', build_parcel, (0.2418, 0.2424, 0.2424)),
 ]
