@@ -1,4 +1,5 @@
--- World state: entities, their kinds, ground contact and spatial queries.
+-- World state: entities, their kinds, ground and terrain contact, and spatial
+-- queries.
 --
 -- Entities live in an array kept sorted by id, so every iteration over the
 -- world happens in the same order on every machine.
@@ -6,6 +7,7 @@
 local body = require 'src.sim.body'
 local config = require 'src.util.config'
 local quat = require 'src.util.quat'
+local terrain = require 'src.sim.terrain'
 
 local world = {}
 
@@ -30,9 +32,14 @@ local SETTINGS_SCHEMA = {
   ground_friction = 'number',
 }
 
-function world.new(settings)
+-- terrain: optional voxel terrain (src/sim/terrain.lua) entities collide with,
+-- on top of the flat ground every world has.
+function world.new(settings, voxel_terrain)
   config.validate('world settings', settings, SETTINGS_SCHEMA)
   return {
+    terrain = voxel_terrain,
+    -- Working storage of the terrain contact query, reused every step.
+    contact = {},
     tick = 0,
     gravity = settings.gravity,
     air_density = settings.air_density,
@@ -220,8 +227,30 @@ local function resolve_ground(w, entity, dt)
   return impact
 end
 
--- Advances a single entity. Returns the ground impact speed (0 if none). Used
--- directly by client prediction, which must not produce authoritative events.
+-- Keeps the entity out of the voxel terrain along the path it took this step:
+-- it stops at the surface, loses the velocity pointing into it and is slowed
+-- along it by the ground friction. Returns the speed into the surface at
+-- contact, or 0 when there was none.
+local function resolve_terrain(w, entity, dt)
+  local b = entity.body
+  local contact = w.contact
+  terrain.move_sphere(w.terrain, contact, entity.last_x, entity.last_y, entity.last_z,
+    b.px, b.py, b.pz, entity.radius, b.vx, b.vy, b.vz)
+  if not contact.hit then
+    return 0
+  end
+  local grip = 1 - w.ground_friction * dt
+  if grip < 0 then
+    grip = 0
+  end
+  b.px, b.py, b.pz = contact.x, contact.y, contact.z
+  b.vx, b.vy, b.vz = contact.vx * grip, contact.vy * grip, contact.vz * grip
+  return contact.speed
+end
+
+-- Advances a single entity. Returns the speed of its hardest impact on the
+-- ground or the terrain (0 if none). Used directly by client prediction, which
+-- must not produce authoritative events.
 function world.step_entity(w, entity, dt)
   if not entity.model then
     return 0
@@ -229,7 +258,12 @@ function world.step_entity(w, entity, dt)
   local b = entity.body
   entity.last_x, entity.last_y, entity.last_z = b.px, b.py, b.pz
   entity.model.step(b, entity.params, entity.input, dt, entity.payload, w.gravity, w.air_density)
-  return resolve_ground(w, entity, dt)
+  if not w.terrain then
+    return resolve_ground(w, entity, dt)
+  end
+  local terrain_impact = resolve_terrain(w, entity, dt)
+  local ground_impact = resolve_ground(w, entity, dt)
+  return terrain_impact > ground_impact and terrain_impact or ground_impact
 end
 
 function world.step(w, dt)
@@ -267,6 +301,16 @@ function world.query_sphere(w, x, y, z, radius, out)
     out[index] = nil
   end
   return count
+end
+
+-- Height (y) of the surface under the point: the top of the terrain there, or
+-- the flat ground where there is no terrain or it lies lower.
+function world.ground_height(w, x, z)
+  local height = w.terrain and terrain.height(w.terrain, x, z)
+  if height and height > w.ground_height then
+    return height
+  end
+  return w.ground_height
 end
 
 -- Did the entity's movement during the last step pass through a disc (a gate

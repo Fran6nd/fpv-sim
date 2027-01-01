@@ -2,6 +2,9 @@
 --
 -- Fields
 --   ctx.world          sim world (use the src.sim.world query functions on it)
+--   ctx.world.terrain  voxel terrain of the mode's map (use the src.sim.terrain
+--                      queries on it: solid, height, raycast), or nil when the
+--                      mode's data names no `map`
 --   ctx.config         the mode's data table (data/modes/<id>.lua)
 --   ctx.state          mode state; replicated from server to clients, so keep it
 --                      to numbers, strings, booleans and tables of those
@@ -15,6 +18,8 @@
 --   ctx.players()                            players sorted by id: { id, name }
 --   ctx.vehicle(player_id)                   entity the player flies, or nil
 --   ctx.entity(id)                           entity by id, or nil
+--   ctx.ground_height(x, z)                  height of the surface under a point:
+--                                            terrain top or the flat ground
 --   ctx.spawn(kind, x, y, z, yaw, owner)     authoritative only
 --   ctx.despawn(id)                          authoritative only
 --   ctx.place(entity, x, y, z, yaw)          authoritative only; teleport
@@ -50,6 +55,10 @@ function context.new(options)
 
   function ctx.entity(id)
     return world.get(ctx.world, id)
+  end
+
+  function ctx.ground_height(x, z)
+    return world.ground_height(ctx.world, x, z)
   end
 
   function ctx.spawn(kind, x, y, z, yaw, owner)

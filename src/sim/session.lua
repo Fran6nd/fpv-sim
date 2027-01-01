@@ -11,6 +11,7 @@
 local config = require 'src.util.config'
 local context = require 'src.sim.context'
 local modes = require 'src.modes'
+local terrain = require 'src.sim.terrain'
 local world = require 'src.sim.world'
 
 local session = {}
@@ -39,10 +40,11 @@ local function allowed_vehicle(s, requested)
 end
 
 -- Builds a fresh world and loads the mode into it. The tick counter carries
--- over from the previous world so ticks never run backwards for observers.
+-- over from the previous world so ticks never run backwards for observers; the
+-- terrain, which nothing changes, is shared by every world of the session.
 local function start(s)
   local tick = s.world and s.world.tick or 0
-  s.world = world.new(s.settings.world)
+  s.world = world.new(s.settings.world, s.terrain)
   s.world.tick = tick
   s.ctx.world = s.world
   s.ctx.state = {}
@@ -73,6 +75,9 @@ function session.new(options)
   local mode_config = modes.config(options.mode)
   if type(mode_config.vehicles) ~= 'table' or #mode_config.vehicles == 0 then
     error(("config data.modes.%s: 'vehicles' must list at least one vehicle kind"):format(options.mode), 0)
+  end
+  if mode_config.map ~= nil then
+    s.terrain = terrain.load(mode_config.map, 'data.modes.' .. options.mode)
   end
   s.ctx = context.new({
     config = mode_config,

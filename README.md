@@ -55,6 +55,38 @@ make client ARGS="--connect 192.0.2.10"   # join
 
 The server listens on UDP port 47420 unless `--port` says otherwise.
 
+## Voxel maps and models
+
+The voxel formats of Ace of Spades are read natively, in plain Lua:
+
+- **`.vxl` maps** (512 x 512 columns, 64 voxels deep) serve as terrain. The
+  simulation collides with the voxels, on the headless server and in client
+  prediction alike: vehicles land on them, slide along them and crash into
+  them.
+- **`.kv6` models** are parsed into the same voxel structure, and both formats
+  can be turned into triangle meshes (`src/util/voxel_mesh.lua`).
+
+A mode selects its map in its data file, `data/modes/<id>.lua`:
+
+```lua
+map = {
+  file = 'assets/maps/hills.vxl',
+  voxel_size = 0.5,                        -- metres per voxel
+  origin = { x = -128, y = 32, z = -128 }, -- world position of the map's top corner
+},
+```
+
+The map's X runs along world X, its Y along world Z, and its Z, which points
+down in the file, along world -Y: `origin.y` is the height of the map's top
+layer, so the values above centre a half-metre map on the world origin with
+its lowest level on the ground. Modes reach the terrain as `ctx.world.terrain`
+and ask `ctx.ground_height(x, z)` where the surface is. A mode without a `map`
+entry flies over the flat ground only.
+
+`assets/maps/hills.vxl` is a demo map: hills around a flat field with pillars,
+arches, a ring and a tower to fly through. The shipped modes do not use a map
+yet.
+
 ## Development
 
 ```bash

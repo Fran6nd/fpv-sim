@@ -55,6 +55,7 @@ src/
     assist.lua        Self-levelling assisted flight on top of flight.lua
     performance.lua   Measures a vehicle's top speed, climb, hover from the model
     world.lua         Entities, collision queries, world state
+    terrain.lua       Voxel terrain from a .vxl map: collision, height, ray casts
     session.lua       Authoritative loop: world + mode + players, one fixed tick
     context.lua       The `ctx` handed to modes (§6)
     replication.lua   Snapshot/delta model for networking
@@ -65,7 +66,9 @@ src/
   render/             CLIENT ONLY. Video target, scene, HUD. Never imported by sim/.
   input/              CLIENT ONLY. Keyboard and radio mapping.
   bridge/             Native module boundary (joystick/radio I/O, goggles video link)
-  util/               Math helpers, logging, config loading, wire encoding, options
+  util/               Math helpers, logging, config loading, wire encoding, options,
+                      file reading, voxel formats (.kv6 models, .vxl maps) and
+                      mesh generation from them
 data/                 Everything tunable, as Lua tables validated at load:
   game.lua            Tick rate, world constants, network settings
   kinds/              One file per entity kind (vehicles: quad5, avata2, ten_inch)
@@ -74,8 +77,11 @@ data/                 Everything tunable, as Lua tables validated at load:
   options.lua         Pilot options shown in the in-app setup screen
 native/               C/C++ native modules (hot paths, bridge)
 assets/               .glb models, shaders, audio
+  maps/               Voxel maps (.vxl) a mode can name as its terrain
   models/             Entity models, written by scripts/build-models.py
 tests/                busted specs; sim/ and modes/ must be testable headless
+  fixtures/           Small binary files the specs parse
+  support/            Helpers shared by specs
 vendor/lovr/          LÖVR engine, git submodule pinned to a release tag
 .githooks/            Git hooks and tree scan (commit policy)
 scripts/              Build, test, packaging, hook install, model generation

@@ -15,6 +15,7 @@ local modes = require 'src.modes'
 local protocol = require 'src.net.protocol'
 local quat = require 'src.util.quat'
 local replication = require 'src.sim.replication'
+local terrain = require 'src.sim.terrain'
 local world = require 'src.sim.world'
 
 local client = {}
@@ -69,10 +70,17 @@ local function handle_welcome(self, message)
   self.mode = modes.load(message.mode)
   self.dt = 1 / message.tick_rate
   self.snapshot_interval = message.snapshot_every * self.dt
-  self.world = world.new(self.settings.world)
+  -- The mode's map is loaded from the same data files the server has, so
+  -- prediction collides with the terrain the server simulates.
+  local mode_config = modes.config(message.mode)
+  local voxel_terrain = nil
+  if mode_config.map ~= nil then
+    voxel_terrain = terrain.load(mode_config.map, 'data.modes.' .. message.mode)
+  end
+  self.world = world.new(self.settings.world, voxel_terrain)
   self.ctx = context.new({
     world = self.world,
-    config = modes.config(message.mode),
+    config = mode_config,
     authoritative = false,
     tick_rate = message.tick_rate,
     players = function() return {} end,
