@@ -14,9 +14,7 @@
 
 return {
   dynamics = 'quad',
-  visual = 'quad',
-  arm_reach = 0.062,              -- m, centre to motor along each body axis
-  rotor_radius = 0.0378,           -- m
+  model = 'assets/models/avata2.glb',
 
   collision_radius = 0.12,        -- m
   crash_speed = 8,                -- m/s; the prop guards shrug off light hits
@@ -40,5 +38,6 @@ return {
   camera = {
     forward = 0.07,
     up = 0.01,
+    tilt = 10,                    -- degrees the model's gimbal camera is drawn tilted up
   },
 }

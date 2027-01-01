@@ -2,6 +2,6 @@
 
 return {
   dynamics = 'static',
-  visual = 'crate',
+  model = 'assets/models/parcel.glb',
   collision_radius = 0.15,        -- m
 }

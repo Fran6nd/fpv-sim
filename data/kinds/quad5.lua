@@ -4,9 +4,7 @@
 
 return {
   dynamics = 'quad',
-  visual = 'quad',
-  arm_reach = 0.08,               -- m, centre to motor along each body axis
-  rotor_radius = 0.0635,          -- m
+  model = 'assets/models/quad5.glb',
 
   collision_radius = 0.18,        -- m
   crash_speed = 7,                -- m/s of ground impact that counts as a crash

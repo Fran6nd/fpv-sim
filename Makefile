@@ -10,7 +10,7 @@ ARGS ?=
 # Simulation ticks `server-check` runs before the server stops on its own.
 SERVER_CHECK_TICKS := 600
 
-.PHONY: lovr-client lovr-server client server server-check test hooks check
+.PHONY: lovr-client lovr-server client server server-check test hooks check models
 
 # Build the full LÖVR runtime (all modules) into build/client/.
 lovr-client:
@@ -42,3 +42,7 @@ hooks:
 
 # Run everything CI requires: unit tests, then the headless server check.
 check: test server-check
+
+# Rebuild the 3D models in assets/models/ from scripts/build-models.py.
+models:
+	python3 scripts/build-models.py

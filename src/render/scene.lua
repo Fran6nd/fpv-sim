@@ -1,5 +1,13 @@
 -- Draws the simulation world: ground and entities. Reads simulation state and
 -- never changes it.
+--
+-- Entities are drawn from the glTF model their kind names in `model`. The
+-- models come from scripts/build-models.py: metres, +Y up, nose toward -Z,
+-- origin at the entity's centre. The material named `accent` is white in the
+-- file and is multiplied by the owning player's colour here. A node named
+-- `camera` is a tilting camera: it is drawn turned up about its own X axis by
+-- the kind's `camera.tilt` (degrees) when the kind gives one, and as the file
+-- poses it otherwise.
 
 local config = require 'src.util.config'
 local quat = require 'src.util.quat'
@@ -20,9 +28,31 @@ local PLAYER_COLORS = {
   { 0.7, 0.35, 0.9 },
 }
 local NEUTRAL_COLOR = { 0.75, 0.6, 0.4 }
-local FRAME_COLOR = { 0.12, 0.12, 0.14 }
+local UNTINTED = { 1, 1, 1 }
 
 local FLAT = math.pi / 2
+
+local ACCENT_MATERIAL = 'accent'
+local CAMERA_NODE = 'camera'
+local MODEL_SCHEMA = { model = 'string' }
+local CAMERA_TILT_SCHEMA = { camera = { tilt = 'number?' } }
+
+-- Shades models by their normals: light from the sky above, a little bounced
+-- back from the ground, and a sun. The engine's default shader is unlit, which
+-- would flatten a single-colour part into a silhouette.
+local MODEL_FRAGMENT = [[
+  const vec3 SUN_DIRECTION = vec3(0.39, 0.79, 0.47);
+  const vec3 SUN_LIGHT = vec3(0.62, 0.59, 0.53);
+  const vec3 SKY_LIGHT = vec3(0.42, 0.46, 0.54);
+  const vec3 GROUND_LIGHT = vec3(0.2, 0.2, 0.18);
+
+  vec4 lovrmain() {
+    vec3 normal = normalize(Normal);
+    vec3 light = mix(GROUND_LIGHT, SKY_LIGHT, 0.5 + 0.5 * normal.y);
+    light += SUN_LIGHT * max(dot(normal, SUN_DIRECTION), 0.);
+    return vec4(Color.rgb * light, Color.a);
+  }
+]]
 
 local function owner_color(owner)
   if owner == 0 then
@@ -31,46 +61,95 @@ local function owner_color(owner)
   return PLAYER_COLORS[(owner - 1) % #PLAYER_COLORS + 1]
 end
 
--- Entity shapes, drawn in the entity's own frame. Chosen by the kind's `visual`.
-local SHAPES = {}
-
-function SHAPES.quad(pass, entity, def)
-  local color = owner_color(entity.owner)
-  local reach, rotor = def.arm_reach, def.rotor_radius
-  local span = reach * 2 * math.sqrt(2)
-  pass:setColor(FRAME_COLOR[1], FRAME_COLOR[2], FRAME_COLOR[3])
-  pass:box(0, 0, 0, span, reach * 0.12, reach * 0.3, math.pi / 4, 0, 1, 0)
-  pass:box(0, 0, 0, span, reach * 0.12, reach * 0.3, -math.pi / 4, 0, 1, 0)
-  pass:setColor(color[1], color[2], color[3])
-  pass:box(0, reach * 0.2, 0, reach * 0.6, reach * 0.4, reach * 1.7)
-  for side = -1, 1, 2 do
-    for fore = -1, 1, 2 do
-      pass:cylinder(side * reach, reach * 0.25, fore * reach, rotor, rotor * 0.1, FLAT, 1, 0, 0)
+-- Lists a model's drawable parts, one per node and material, each with the
+-- pose of its node within the model. They are split into the opaque ones and
+-- the see-through ones, which are drawn last so they blend over the rest.
+-- camera_tilt: radians to turn the camera node up by, or nil to keep its pose.
+local function parts_of(model, camera_tilt)
+  local solid, clear = {}, {}
+  for node = 1, model:getNodeCount() do
+    local mesh = model:getNodeMesh(node)
+    local x, y, z, angle, ax, ay, az = model:getNodePose(node)
+    if camera_tilt and model:getNodeName(node) == CAMERA_NODE then
+      angle, ax, ay, az = camera_tilt, 1, 0, 0
+    end
+    for part = 1, mesh and model:getMeshPartCount(mesh) or 0 do
+      local material = model:getMeshMaterial(mesh, part)
+      local entry = {
+        mesh = mesh, part = part, accent = false,
+        x = x, y = y, z = z, angle = angle, ax = ax, ay = ay, az = az,
+      }
+      local list = solid
+      if material then
+        entry.accent = model:getMaterialName(material) == ACCENT_MATERIAL
+        if model:getMaterial(material):getProperties().color[4] < 1 then
+          list = clear
+        end
+      end
+      list[#list + 1] = entry
     end
   end
+  return solid, clear
 end
 
-function SHAPES.crate(pass, entity)
-  local size = entity.radius * 1.6
-  pass:setColor(NEUTRAL_COLOR[1], NEUTRAL_COLOR[2], NEUTRAL_COLOR[3])
-  pass:box(0, 0, 0, size, size, size)
+local function load_visual(kind_name, def)
+  local source = 'data.kinds.' .. kind_name
+  config.validate(source, def, MODEL_SCHEMA)
+  if not lovr.filesystem.isFile(def.model) then
+    error(("scene: kind '%s': model file '%s' not found"):format(kind_name, def.model), 0)
+  end
+  local camera_tilt
+  if def.camera ~= nil then
+    config.validate(source, def, CAMERA_TILT_SCHEMA)
+    camera_tilt = def.camera.tilt and math.rad(def.camera.tilt)
+  end
+  local model = lovr.graphics.newModel(def.model)
+  local solid, clear = parts_of(model, camera_tilt)
+  return { model = model, solid = solid, clear = clear }
 end
 
-local QUAD_SCHEMA = { arm_reach = 'number', rotor_radius = 'number' }
-local VISUAL_SCHEMAS = { quad = QUAD_SCHEMA, crate = {} }
+-- Models by kind name: each file is loaded the first time its kind is drawn
+-- and kept for the life of the program.
+local visuals = {}
 
--- Looks up how to draw a kind, checking once that its data has what the shape needs.
-local function shape_for(checked, w, entity)
-  local def = world.kind(w, entity.kind).def
-  local shape = SHAPES[def.visual]
-  if not shape then
-    error(("scene: kind '%s' has unknown visual '%s'"):format(entity.kind, tostring(def.visual)), 0)
+local function visual_for(w, kind_name)
+  local visual = visuals[kind_name]
+  if not visual then
+    visual = load_visual(kind_name, world.kind(w, kind_name).def)
+    visuals[kind_name] = visual
   end
-  if not checked[entity.kind] then
-    config.validate('data.kinds.' .. entity.kind, def, VISUAL_SCHEMAS[def.visual])
-    checked[entity.kind] = true
+  return visual
+end
+
+local function draw_parts(pass, model, parts, tint)
+  for index = 1, #parts do
+    local entry = parts[index]
+    local color = entry.accent and tint or UNTINTED
+    pass:setColor(color[1], color[2], color[3])
+    pass:drawPart(model, entry.mesh, entry.part,
+      entry.x, entry.y, entry.z, 1, entry.angle, entry.ax, entry.ay, entry.az)
   end
-  return shape, def
+end
+
+-- Draws one layer (`solid` or `clear`) of every entity's model at its pose.
+local function draw_entities(pass, game, hidden, layer)
+  local w = game.world
+  local entities = w.entities
+  for index = 1, #entities do
+    local entity = entities[index]
+    if entity ~= hidden then
+      local visual = visual_for(w, entity.kind)
+      local parts = visual[layer]
+      if #parts > 0 then
+        local x, y, z, qx, qy, qz, qw = game:pose(entity)
+        pass:push()
+        pass:translate(x, y, z)
+        pass:rotate(quat.to_angle_axis(qx, qy, qz, qw))
+        draw_parts(pass, visual.model, parts, owner_color(entity.owner))
+        pass:pop()
+      end
+    end
+  end
 end
 
 local function draw_ground(pass, height)
@@ -80,26 +159,19 @@ local function draw_ground(pass, height)
   pass:plane(0, height + GRID_LIFT, 0, GROUND_SIZE, GROUND_SIZE, -FLAT, 1, 0, 0, 'line', GRID_CELLS, GRID_CELLS)
 end
 
-local checked_kinds = {}
+local model_shader
 
 -- game: the running game (net/client.lua or net/offline.lua surface).
 -- hidden: an entity to leave out, normally the vehicle the camera rides on.
 function scene.draw(pass, game, hidden)
-  local w = game.world
-  draw_ground(pass, w.ground_height)
-  local entities = w.entities
-  for index = 1, #entities do
-    local entity = entities[index]
-    if entity ~= hidden then
-      local x, y, z, qx, qy, qz, qw = game:pose(entity)
-      pass:push()
-      pass:translate(x, y, z)
-      pass:rotate(quat.to_angle_axis(qx, qy, qz, qw))
-      local shape, def = shape_for(checked_kinds, w, entity)
-      shape(pass, entity, def)
-      pass:pop()
-    end
-  end
+  draw_ground(pass, game.world.ground_height)
+  model_shader = model_shader or lovr.graphics.newShader('unlit', MODEL_FRAGMENT)
+  pass:setShader(model_shader)
+  draw_entities(pass, game, hidden, 'solid')
+  pass:setDepthWrite(false)
+  draw_entities(pass, game, hidden, 'clear')
+  pass:setDepthWrite(true)
+  pass:setShader()
   pass:setColor(1, 1, 1)
 end
 

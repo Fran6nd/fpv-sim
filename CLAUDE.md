@@ -74,10 +74,11 @@ data/                 Everything tunable, as Lua tables validated at load:
   options.lua         Pilot options shown in the in-app setup screen
 native/               C/C++ native modules (hot paths, bridge)
 assets/               .glb models, shaders, audio
+  models/             Entity models, written by scripts/build-models.py
 tests/                busted specs; sim/ and modes/ must be testable headless
 vendor/lovr/          LÖVR engine, git submodule pinned to a release tag
 .githooks/            Git hooks and tree scan (commit policy)
-scripts/              Build, test, packaging, hook install
+scripts/              Build, test, packaging, hook install, model generation
 ```
 
 **The load-bearing boundary:** `src/sim/` and `src/modes/` must never `require` a

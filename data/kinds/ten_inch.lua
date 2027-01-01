@@ -14,9 +14,7 @@
 
 return {
   dynamics = 'quad',
-  visual = 'quad',
-  arm_reach = 0.148,              -- m, centre to motor along each body axis
-  rotor_radius = 0.127,           -- m
+  model = 'assets/models/ten_inch.glb',
 
   collision_radius = 0.3,         -- m
   crash_speed = 6,                -- m/s
