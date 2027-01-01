@@ -10,8 +10,10 @@
 #           (glslang, the Vulkan backend, Steam Audio, OpenXR).
 #           Output: build/server/bin/lovr
 #
-# Both targets build the lua-enet plugin and place it next to the executable,
-# which is where LÖVR resolves `require 'enet'`.
+# Both targets build two plugins and place them next to the executable, which
+# is where LÖVR resolves `require`: lua-enet (`enet`, the netcode transport)
+# and this repository's native/udp (`udp`, broadcast sockets for LAN
+# discovery). The client also builds lovr-http (`http`, for the server list).
 #
 # Environment:
 #   BUILD_TYPE  CMake build type (default: Release)
@@ -61,9 +63,15 @@ if [ -n "$generator" ]; then
   cmake_args+=(-G "$generator")
 fi
 
+enet_plugin="$lovr_src/plugins/lua-enet"
+http_plugin="$lovr_src/plugins/lovr-http"
+udp_plugin="$repo_root/native/udp"
+
 case "$target" in
   client)
-    # Stock configuration: all modules and every bundled plugin.
+    # Stock configuration: all modules, every bundled plugin, plus ours.
+    cmake_args+=("-DLOVR_PLUGINS=$enet_plugin;$http_plugin;$udp_plugin")
+    plugins=(enet http udp)
     ;;
   server)
     cmake_args+=(
@@ -75,8 +83,8 @@ case "$target" in
       -DLOVR_USE_VULKAN=OFF
       # Only the audio module uses Steam Audio.
       -DLOVR_USE_STEAM_AUDIO=OFF
-      # The netcode needs enet and nothing else; skip the other plugins.
-      "-DLOVR_PLUGINS=$lovr_src/plugins/lua-enet"
+      # The server needs the netcode and LAN discovery; skip the other plugins.
+      "-DLOVR_PLUGINS=$enet_plugin;$udp_plugin"
       # Works around a LÖVR source file that does not compile with graphics
       # off; see the comment in the included file.
       "-DCMAKE_PROJECT_lovr_INCLUDE=$repo_root/scripts/lovr-server-overrides.cmake"
@@ -85,6 +93,7 @@ case "$target" in
     # (src/core/os_macos.c) calls into it unconditionally, so the engine does
     # not link without it. The server never opens a window (conf.lua sets
     # t.window to nil), so GLFW is never initialised at runtime.
+    plugins=(enet udp)
     ;;
   *)
     usage
@@ -94,18 +103,28 @@ esac
 cmake "${cmake_args[@]}"
 cmake --build "$build_dir" --config "$build_type" --parallel "$jobs"
 
-exe="$build_dir/bin/lovr"
-if [ ! -x "$exe" ]; then
-  echo "build finished but $exe is missing" >&2
+# macOS and Linux put the executable in bin/; on Windows it lands in the build
+# directory itself, or in a per-configuration directory under it.
+exe=""
+for candidate in "$build_dir/bin/lovr" "$build_dir/lovr.exe" "$build_dir/$build_type/lovr.exe"; do
+  if [ -x "$candidate" ]; then
+    exe="$candidate"
+    break
+  fi
+done
+if [ -z "$exe" ]; then
+  echo "build finished but no lovr executable was found under $build_dir" >&2
   exit 1
 fi
 
 # LÖVR loads plugins from the executable's directory; fail here rather than at
-# the first `require 'enet'` if the plugin did not land there.
-if ! ls "$(dirname "$exe")"/enet.* >/dev/null 2>&1; then
-  echo "lua-enet plugin was not placed next to $exe" >&2
-  exit 1
-fi
+# the first `require` if one did not land there.
+for plugin in "${plugins[@]}"; do
+  if ! ls "$(dirname "$exe")/$plugin".* >/dev/null 2>&1; then
+    echo "the '$plugin' plugin was not placed next to $exe" >&2
+    exit 1
+  fi
+done
 
 # The LÖVR build does not produce a Vulkan driver. On macOS the client loads
 # MoltenVK from its own directory, unless a Vulkan SDK is installed.

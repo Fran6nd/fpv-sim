@@ -9,14 +9,18 @@ SERVER_LOVR ?= build/server/bin/lovr
 ARGS ?=
 # Simulation ticks `server-check` runs before the server stops on its own.
 SERVER_CHECK_TICKS := 600
+# Number of this build among the day's builds, for `make stamp`.
+BUILD ?= 0
 
-.PHONY: lovr-client lovr-server client server server-check test hooks check models
+.PHONY: lovr-client lovr-server client server server-check test hooks check models stamp
 
-# Build the full LÖVR runtime (all modules) into build/client/.
+# Build the full LÖVR runtime (all modules) into build/client/, with the
+# plugins the game loads: enet, http and this repository's native/udp.
 lovr-client:
 	bash scripts/build-lovr.sh client
 
-# Build the trimmed headless LÖVR runtime (no graphics, audio, headset) into build/server/.
+# Build the trimmed headless LÖVR runtime (no graphics, audio, headset) into
+# build/server/, with the enet and native/udp plugins.
 lovr-server:
 	bash scripts/build-lovr.sh server
 
@@ -46,3 +50,7 @@ check: test server-check
 # Rebuild the 3D models in assets/models/ from scripts/build-models.py.
 models:
 	python3 scripts/build-models.py
+
+# Stamp the release version YYYY.MM.DD.BUILD into src/util/version_stamp.lua.
+stamp:
+	bash scripts/stamp-version.sh $(BUILD)

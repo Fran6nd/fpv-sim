@@ -30,5 +30,14 @@ return {
     input_buffer = 12,
     -- Seconds a client waits for the server to answer before giving up.
     connect_timeout = 5,
+
+    -- LAN discovery (net/discovery.lua): servers listen for probes here.
+    discovery = {
+      port = 47421,
+      -- Seconds between the probes a client broadcasts while it looks.
+      probe_interval = 1,
+      -- Seconds without an answer after which a client forgets a server.
+      expiry = 3.5,
+    },
   },
 }

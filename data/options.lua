@@ -24,6 +24,16 @@ return {
     },
   },
   {
+    -- The mode of a solo flight; a server runs the mode it was started with.
+    key = 'mode',
+    label = 'Solo game mode',
+    default = 'race',
+    choices = {
+      { id = 'race',     label = 'Gate race',       mode = 'race' },
+      { id = 'delivery', label = 'Parcel delivery', mode = 'delivery' },
+    },
+  },
+  {
     key = 'keyboard',
     label = 'Keyboard flying',
     default = 'simple',

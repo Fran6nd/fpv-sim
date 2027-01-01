@@ -1,5 +1,10 @@
--- Client application: wires input, the game (offline session or network
--- client) and the renderer into LÖVR's callbacks.
+-- Client application: wires input, the frontend, the game (offline session or
+-- network client) and the renderer into LÖVR's callbacks.
+--
+-- The app starts in the frontend (ui/frontend.lua): splash screen, then the
+-- menus a flight is started from. Escape in a flight returns to them. Naming
+-- a flight on the command line (--connect, --mode or --ticks) skips the
+-- frontend and starts that flight at once.
 --
 -- Output paths
 --   screen    the FPV view is rendered into the video target (render/video.lua)
@@ -7,12 +12,18 @@
 --   headset   with --vr the view is drawn straight into the headset's eyes,
 --             with the head pose replaced by the FPV camera
 
+local address = require 'src.net.address'
 local camera = require 'src.render.camera'
+local catalogue = require 'src.util.catalogue'
 local config = require 'src.util.config'
 local controls = require 'src.input.controls'
 local fixed_step = require 'src.util.fixed_step'
+local frontend = require 'src.ui.frontend'
+local http_fetch = require 'src.net.http_fetch'
 local hud = require 'src.render.hud'
+local lan = require 'src.net.lan'
 local log = require 'src.util.log'
+local menu_view = require 'src.render.menu'
 local net_client = require 'src.net.client'
 local offline = require 'src.net.offline'
 local options = require 'src.util.options'
@@ -20,6 +31,7 @@ local quat = require 'src.util.quat'
 local scene = require 'src.render.scene'
 local setup_menu = require 'src.util.setup_menu'
 local transport = require 'src.net.transport'
+local version = require 'src.util.version'
 local video = require 'src.render.video'
 local world = require 'src.sim.world'
 
@@ -29,11 +41,21 @@ local SETTINGS_SCHEMA = {
   tick_rate = 'number',
   max_catchup_steps = 'number',
   default_mode = 'string',
-  net = { port = 'number' },
+  world = 'table',
+  net = {
+    port = 'number',
+    discovery = { port = 'number', probe_interval = 'number', expiry = 'number' },
+  },
 }
+
+local SERVERS_SCHEMA = { list_url = 'string', refresh_interval = 'number' }
 
 local CAMERA_MOUNT_SCHEMA = { forward = 'number', up = 'number' }
 
+local APP = { name = 'FPV SIM', tagline = 'Race, deliver and fly free. Solo or online.' }
+local KINDS_DIRECTORY = 'data/kinds'
+local MODES_DIRECTORY = 'data/modes'
+local MAPS_DIRECTORY = 'assets/maps'
 local OPTIONS_FILE = 'options.txt'
 local DEFAULT_NAME = 'pilot'
 local SKY = { 0.53, 0.72, 0.9 }
@@ -43,10 +65,29 @@ local METRES_PER_SECOND_TO_KMH = 3.6
 local SPECTATOR = { x = 0, y = 4, z = 14 }
 
 local function server_address(cli, settings)
-  if cli.connect:find(':', 1, true) then
-    return cli.connect
+  local host, port = address.parse(cli.connect, cli.port or settings.net.port)
+  if not host then
+    error(('--connect: %s'):format(port), 0)
   end
-  return ('%s:%d'):format(cli.connect, cli.port or settings.net.port)
+  return address.format(host, port)
+end
+
+local function new_frontend(cli, settings, pilot_options, with_splash)
+  local servers = config.load('data.servers', SERVERS_SCHEMA)
+  local files = lovr.filesystem.getDirectoryItems
+  return frontend.new({
+    app = APP,
+    version = version.current(),
+    options = pilot_options,
+    drones = catalogue.drones(files(KINDS_DIRECTORY), pilot_options, settings.world),
+    modes = catalogue.modes(files(MODES_DIRECTORY), pilot_options),
+    maps = catalogue.maps(files(MAPS_DIRECTORY), MAPS_DIRECTORY),
+    default_port = cli.port or settings.net.port,
+    list = { url = servers.list_url, refresh_interval = servers.refresh_interval },
+    fetch = http_fetch.start,
+    scan = function() return lan.scanner(settings.net.discovery) end,
+    splash = with_splash,
+  })
 end
 
 local function load_options()
@@ -74,7 +115,12 @@ function client.install(cli)
   end
 
   local settings = config.load('data.game', SETTINGS_SCHEMA)
-  local game, pilot, stepper, display, target, pilot_options, menu
+  -- A flight named on the command line: no frontend first, and the process
+  -- ends with an error if the flight cannot be joined.
+  local direct = cli.connect ~= nil or cli.mode ~= nil or cli.ticks ~= nil
+  local name = cli.name or DEFAULT_NAME
+  -- game is nil while the frontend is showing.
+  local game, joining, front, pilot, stepper, display, target, pilot_options, menu
   local camera_mounts = {}
   local ticks, frames = 0, 0
 
@@ -95,7 +141,7 @@ function client.install(cli)
 
   -- Camera pose for this frame plus the vehicle it rides on (nil when spectating).
   local function view_pose()
-    local vehicle = game.status == 'joined' and world.vehicle_of(game.world, game.player)
+    local vehicle = game and game.status == 'joined' and world.vehicle_of(game.world, game.player)
     if not vehicle then
       return nil, SPECTATOR.x, SPECTATOR.y, SPECTATOR.z, 0, 0, 0, 1
     end
@@ -113,6 +159,11 @@ function client.install(cli)
 
   -- Draws world and overlay into a pass whose view is already set up.
   local function draw_frame(pass, vehicle, x, y, z, qx, qy, qz, qw, half_width, half_height)
+    local angle, ax, ay, az = quat.to_angle_axis(qx, qy, qz, qw)
+    if not game then
+      menu_view.draw(pass, front:view(), x, y, z, angle, ax, ay, az, half_width, half_height)
+      return
+    end
     if game.status == 'joined' then
       scene.draw(pass, game, vehicle)
       game.ctx.hud = display
@@ -123,7 +174,9 @@ function client.install(cli)
         add_telemetry(vehicle)
       end
     else
-      display:line('Connecting...')
+      display:line(('Connecting to %s...'):format(joining))
+      display:line('')
+      display:line('esc cancel')
     end
 
     if menu.open then
@@ -132,7 +185,6 @@ function client.install(cli)
     elseif not pilot_options:choice('osd').enabled then
       display:clear()
     end
-    local angle, ax, ay, az = quat.to_angle_axis(qx, qy, qz, qw)
     display:draw(pass, x, y, z, angle, ax, ay, az, half_width, half_height)
   end
 
@@ -165,6 +217,91 @@ function client.install(cli)
       math.tan(math.min(left, right)), math.tan(math.min(up, down)))
   end
 
+  local function start_solo(mode, vehicle)
+    log.info("solo flight: mode '%s', vehicle '%s'", mode, vehicle)
+    game = offline.new({ mode = mode, name = name, vehicle = vehicle, settings = settings })
+    stepper = nil
+  end
+
+  -- label: what the server is called while the connection is being made.
+  -- Returns true, or false and why no connection could even be attempted.
+  local function start_join(server, label)
+    log.info('connecting to %s', server)
+    local opened, link = pcall(transport.connect, server)
+    if not opened then
+      return false, tostring(link)
+    end
+    game = net_client.new({
+      transport = link,
+      name = name,
+      vehicle = pilot_options:choice('vehicle').kind,
+      settings = settings,
+    })
+    joining = label
+    stepper = nil
+    return true
+  end
+
+  local function leave_game()
+    game:close()
+    game = nil
+    menu.open = false
+  end
+
+  local function remake_target()
+    if target then
+      target:release()
+      target = make_target()
+    end
+  end
+
+  local REQUESTS = {
+    solo = function(request)
+      front:suspend()
+      start_solo(request.mode, request.vehicle)
+    end,
+    join = function(request)
+      front:suspend()
+      local started, problem = start_join(request.address, request.name)
+      if not started then
+        log.error('cannot connect to %s: %s', request.address, problem)
+        front:notify('error', ('Cannot connect to %s: %s'):format(request.name, problem))
+      end
+    end,
+    option_changed = function(request)
+      if request.key == 'video_format' then
+        remake_target()
+      end
+    end,
+    save_options = function()
+      save_options(pilot_options)
+    end,
+    quit = function()
+      lovr.event.quit(0)
+    end,
+  }
+
+  local function update_frontend(elapsed)
+    front:update(elapsed)
+    local request = front:take_request()
+    while request do
+      REQUESTS[request.type](request)
+      request = front:take_request()
+    end
+  end
+
+  -- The game ended on its own: the server refused or dropped the connection.
+  local function game_lost()
+    local reason = tostring(game.reason)
+    log.error('left the game: %s', reason)
+    if direct then
+      lovr.event.quit(1)
+      return
+    end
+    leave_game()
+    front:notify('error', ('Left %s: %s'):format(joining, reason))
+  end
+
   function lovr.load()
     lovr.graphics.setBackgroundColor(SKY[1], SKY[2], SKY[3])
     pilot_options = load_options()
@@ -174,25 +311,27 @@ function client.install(cli)
     if not cli.vr then
       target = make_target()
     end
+    front = new_frontend(cli, settings, pilot_options, not direct)
 
-    local name = cli.name or DEFAULT_NAME
-    local vehicle = pilot_options:choice('vehicle').kind
     if cli.connect then
-      local address = server_address(cli, settings)
-      log.info('connecting to %s', address)
-      game = net_client.new({ transport = transport.connect(address), name = name, vehicle = vehicle, settings = settings })
-    else
-      game = offline.new({
-        mode = cli.mode or settings.default_mode, name = name, vehicle = vehicle, settings = settings,
-      })
+      local server = server_address(cli, settings)
+      local started, problem = start_join(server, server)
+      if not started then
+        error(('cannot connect to %s: %s'):format(server, problem), 0)
+      end
+    elseif direct then
+      start_solo(cli.mode or settings.default_mode, pilot_options:choice('vehicle').kind)
     end
   end
 
   function lovr.update(elapsed)
+    if not game then
+      update_frontend(elapsed)
+      return
+    end
     game:poll(elapsed)
     if game.status == 'rejected' or game.status == 'disconnected' then
-      log.error('left the game: %s', tostring(game.reason))
-      lovr.event.quit(1)
+      game_lost()
       return
     end
     if game.status ~= 'joined' then
@@ -229,21 +368,31 @@ function client.install(cli)
   end
 
   function lovr.keypressed(key)
-    if key == 'escape' then
-      lovr.event.quit(0)
+    if not game then
+      front:key(key)
+    elseif key == 'escape' then
+      leave_game()
     elseif key == 'tab' then
       if menu:toggle() then
         save_options(pilot_options)
       end
-    elseif menu:key(key) == 'video_format' and target then
-      target:release()
-      target = make_target()
+    elseif menu:key(key) == 'video_format' then
+      remake_target()
+    end
+  end
+
+  function lovr.textinput(text)
+    if not game then
+      front:text(text)
     end
   end
 
   function lovr.quit()
     if game then
       game:close()
+    end
+    if front then
+      front:suspend()
     end
     return false
   end

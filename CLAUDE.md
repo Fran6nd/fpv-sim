@@ -62,20 +62,25 @@ src/
   modes/              One file per game mode. Implements the mode contract (§6).
     race.lua  delivery.lua  ...
   net/                ENet transport, authoritative server loop, client prediction,
-                      offline (in-process) game, dedicated server wiring
-  render/             CLIENT ONLY. Video target, scene, HUD. Never imported by sim/.
+                      offline (in-process) game, dedicated server wiring; the
+                      server-list fetch, LAN discovery protocol and address parsing
+  ui/                 CLIENT ONLY. Frontend state machine (splash, menus, pickers).
+  render/             CLIENT ONLY. Video target, scene, HUD, menu drawing. Never
+                      imported by sim/.
   input/              CLIENT ONLY. Keyboard and radio mapping.
   bridge/             Native module boundary (joystick/radio I/O, goggles video link)
   util/               Math helpers, logging, config loading, wire encoding, options,
-                      file reading, voxel formats (.kv6 models, .vxl maps) and
-                      mesh generation from them
+                      file reading, voxel formats (.kv6 models, .vxl maps) and mesh
+                      generation, the data catalogue, JSON reader and app version
 data/                 Everything tunable, as Lua tables validated at load:
   game.lua            Tick rate, world constants, network settings
   kinds/              One file per entity kind (vehicles: quad5, avata2, ten_inch)
   modes/              One file per mode (tracks, layouts, rules)
   input/              Keyboard, radio and assisted-flight mappings
   options.lua         Pilot options shown in the in-app setup screen
+  servers.lua         Server-list URL and refresh interval for the frontend
 native/               C/C++ native modules (hot paths, bridge)
+  udp/                Cross-platform UDP socket module for LAN discovery
 assets/               .glb models, shaders, audio
   maps/               Voxel maps (.vxl) a mode can name as its terrain
   models/             Entity models, written by scripts/build-models.py

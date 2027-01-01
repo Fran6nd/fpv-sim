@@ -22,7 +22,15 @@ make lovr-client        # build the engine (several minutes, once)
 make client             # fly
 ```
 
-A prebuilt LÖVR 0.19 works too: `lovr .`
+A prebuilt LÖVR 0.19 works too: `lovr .` (without LAN discovery, which needs
+the `udp` module this repository builds into the engine).
+
+The game opens on a splash screen, then the main menu: **Solo** starts an
+offline flight with the drone and level picked under **Drone** and **Level**,
+**Multiplayer** leads to the server list, LAN games and direct connect, and
+**Options** is the setup screen. Arrow keys move, `Enter` chooses, `Esc` goes
+back. Naming a flight on the command line (`--mode`, `--connect`, `--ticks`)
+skips the menus.
 
 On macOS the build also downloads MoltenVK, the Vulkan driver the engine needs
 to open a window (pinned release, checksum verified), unless a Vulkan SDK is
@@ -43,7 +51,7 @@ A radio transmitter plugged in over USB takes over from the keyboard and always
 flies acro. Channel mapping is in `data/input/radio.lua`.
 
 `Tab` opens the setup screen (vehicle, keyboard style, video format, camera
-field of view and tilt, on-screen display). `Esc` quits.
+field of view and tilt, on-screen display). `Esc` returns to the main menu.
 
 ## Multiplayer
 
@@ -53,7 +61,35 @@ make server ARGS="--mode delivery"        # host
 make client ARGS="--connect 192.0.2.10"   # join
 ```
 
-The server listens on UDP port 47420 unless `--port` says otherwise.
+The server listens on UDP port 47420 unless `--port` says otherwise. `--name`
+sets the name it goes by in server lists.
+
+From the menus, a server is reached three ways:
+
+- **Server list** — public servers, read from a `servers.json` document the
+  release pipeline publishes. Its address is `list_url` in `data/servers.lua`;
+  the document is described in `src/net/server_list.lua`, with a sample in
+  `data/servers.example.json`. Servers released on another day than the client
+  are flagged.
+- **LAN games** — servers on the local network answer a broadcast probe on UDP
+  port 47421 (`net.discovery` in `data/game.lua`; protocol in
+  `src/net/discovery.lua`). The sockets come from the native `udp` module in
+  `native/udp/`, which `make lovr-client` and `make lovr-server` build into the
+  engine on Windows, macOS and Linux.
+- **Direct connect** — type `HOST` or `HOST:PORT`.
+
+## Versions
+
+Client, server and server list carry a version of the shape `YYYY.MM.DD.n`:
+the release date and the number of the build made that day
+(`src/util/version.lua`). A release is stamped before packaging:
+
+```bash
+bash scripts/stamp-version.sh 2     # writes src/util/version_stamp.lua: 2027.03.14.2
+```
+
+The stamp is not kept in git. A working tree without one reports today's date
+as `YYYY.MM.DD.0-dev`.
 
 ## Voxel maps and models
 

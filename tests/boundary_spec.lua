@@ -3,10 +3,12 @@
 
 local lfs = require 'lfs'
 
-local HEADLESS_DIRECTORIES = { 'src/sim', 'src/modes', 'src/util' }
+local HEADLESS_DIRECTORIES = { 'src/sim', 'src/modes', 'src/util', 'src/ui' }
 local HEADLESS_FILES = {
   'src/net/protocol.lua', 'src/net/server.lua', 'src/net/client.lua',
   'src/net/offline.lua', 'src/net/dedicated.lua', 'src/net/transport.lua',
+  'src/net/address.lua', 'src/net/discovery.lua', 'src/net/lan.lua',
+  'src/net/server_list.lua', 'src/net/http_fetch.lua',
 }
 local SIM_DIRECTORIES = { 'src/sim', 'src/modes' }
 

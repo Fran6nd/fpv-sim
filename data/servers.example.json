@@ -1,0 +1,26 @@
+{
+  "version": "2027.03.14.2",
+  "servers": [
+    {
+      "name": "Gate race",
+      "host": "play.example.org",
+      "port": 47420,
+      "region": "eu-west",
+      "players": 3,
+      "max_players": 16,
+      "mode": "race",
+      "map": "open field",
+      "version": "2027.03.14.1"
+    },
+    {
+      "name": "Parcel run",
+      "host": "203.0.113.20",
+      "port": 47420,
+      "players": 0,
+      "max_players": 8,
+      "mode": "delivery",
+      "map": "open field",
+      "version": "2027.03.12.0"
+    }
+  ]
+}
