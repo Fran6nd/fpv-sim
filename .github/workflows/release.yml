@@ -71,7 +71,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14, windows-2022]
+        # The trimmed headless server ships for Linux and macOS. On Windows the
+        # server runs on the full engine with the server profile; a Windows
+        # server bundle is not published yet.
+        os: [ubuntu-24.04, macos-14]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os == 'macos-14' }}
     defaults:

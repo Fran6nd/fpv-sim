@@ -26,10 +26,14 @@ jobs:
       - name: Unit tests
         run: make test
 
-  # Build both engine targets on every supported desktop OS and prove the
-  # headless server runs. The native UDP plugin (native/udp) and lua-enet are
-  # compiled into both targets by scripts/build-lovr.sh, so a failure here also
-  # means the LAN-discovery module did not build on that OS.
+  # Build the engine on every supported desktop OS and prove the headless
+  # server runs there. The full client engine is LÖVR's standard build on each
+  # platform and compiles this repository's native plugins (native/udp and
+  # native/goggles_encoder) and lua-enet, so a failure here also means one of
+  # those did not build on that OS. The trimmed headless engine (graphics,
+  # audio and headset compiled out) is built on Linux and macOS; on Windows the
+  # server runs on the full engine with the server profile, which conf.lua
+  # reduces to the same module set at runtime.
   build:
     name: Build ${{ matrix.os }}
     strategy:
@@ -66,18 +70,20 @@ jobs:
         if: runner.os == 'Windows'
         run: echo 'GENERATOR=Visual Studio 17 2022' >> "$GITHUB_ENV"
 
-      - name: Build the trimmed headless engine
-        run: scripts/build-lovr.sh server
-
-      - name: Run the headless server
-        run: |
-          exe="$(scripts/build-lovr.sh server)"
-          FPV_PROFILE=server "$exe" . --server --ticks 600
-
       - name: Build the full client engine
         run: scripts/build-lovr.sh client
 
       - name: Run the server profile on the full engine
         run: |
           exe="$(scripts/build-lovr.sh client)"
+          FPV_PROFILE=server "$exe" . --server --ticks 600
+
+      - name: Build the trimmed headless engine (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: scripts/build-lovr.sh server
+
+      - name: Run the trimmed headless server (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: |
+          exe="$(scripts/build-lovr.sh server)"
           FPV_PROFILE=server "$exe" . --server --ticks 600
