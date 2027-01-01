@@ -82,7 +82,7 @@ describe('catalogue', function()
         assert.are.equal('open field', mode.map)
         assert.is_true(mode.vehicles >= 1)
       end
-      assert.are.same({ 'delivery', 'race' }, ids)
+      assert.are.same({ 'delivery', 'kamikaze', 'race' }, ids)
     end)
 
     it('covers every mode script', function()

@@ -31,6 +31,7 @@ return {
     choices = {
       { id = 'race',     label = 'Gate race',       mode = 'race' },
       { id = 'delivery', label = 'Parcel delivery', mode = 'delivery' },
+      { id = 'kamikaze', label = 'Kamikaze',        mode = 'kamikaze' },
     },
   },
   {
