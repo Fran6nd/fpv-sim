@@ -24,10 +24,9 @@ make client             # fly
 
 A prebuilt LÖVR 0.19 works too: `lovr .`
 
-On macOS the engine built here needs a Vulkan loader to open a window: install
-the Vulkan SDK, or run the game with a prebuilt LÖVR app, which bundles one
-(`make client LOVR=/path/to/lovr.app/Contents/MacOS/lovr`). The headless server
-needs neither.
+On macOS the build also downloads MoltenVK, the Vulkan driver the engine needs
+to open a window (pinned release, checksum verified), unless a Vulkan SDK is
+installed.
 
 ## Flying
 
