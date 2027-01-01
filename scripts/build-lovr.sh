@@ -107,12 +107,10 @@ if ! ls "$(dirname "$exe")"/enet.* >/dev/null 2>&1; then
   exit 1
 fi
 
-# The LÖVR build does not produce a Vulkan driver. On macOS the client needs
-# the Vulkan loader and MoltenVK at runtime, which come from the Vulkan SDK.
-if [ "$target" = client ] && [ "$(uname -s)" = Darwin ] \
-  && [ ! -e "$(dirname "$exe")/libvulkan.1.dylib" ] && [ -z "${VULKAN_SDK:-}" ]; then
-  echo "note: no Vulkan loader found (libvulkan.1.dylib next to the executable, or VULKAN_SDK)." >&2
-  echo "      Opening a window needs the Vulkan SDK (loader + MoltenVK): https://vulkan.lunarg.com" >&2
+# The LÖVR build does not produce a Vulkan driver. On macOS the client loads
+# MoltenVK from its own directory, unless a Vulkan SDK is installed.
+if [ "$target" = client ] && [ "$(uname -s)" = Darwin ] && [ -z "${VULKAN_SDK:-}" ]; then
+  bash "$repo_root/scripts/fetch-moltenvk.sh" "$(dirname "$exe")"
 fi
 
 echo "$exe"
