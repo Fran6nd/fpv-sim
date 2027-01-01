@@ -123,6 +123,27 @@ describe('goggles link', function()
     }, runner.commands[1])
   end)
 
+  it('tears down a helper that has quit, from poll() alone', function()
+    local runner = fake_runner()
+    local encoder = fake_encoder()
+    local link = goggles_link.new(settings(), video, runner, encoder)
+    assert.is_true((link:start_stream()))
+    -- The helper dies on its own, as when the goggles are unplugged.
+    runner.handles[1].alive = false
+    -- poll() does not check on every frame, so the first one leaves it be.
+    link:poll()
+    assert.is_not_nil(link.stream_handle)
+    -- Within a bounded number of further polls it notices and stops the feed,
+    -- without any status read.
+    local polls = 1
+    while link.stream_handle and polls < 200 do
+      link:poll()
+      polls = polls + 1
+    end
+    assert.is_nil(link.stream_handle)
+    assert.is_true(encoder.streams[1].stopped)
+  end)
+
   it('rejects an unknown token in a command', function()
     local link = goggles_link.new(settings({ detect_args = { '--bogus', '{nope}' } }), video, fake_runner(), fake_encoder())
     assert.has_error(function() link:detect() end)

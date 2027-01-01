@@ -227,11 +227,23 @@ function Link:capture(texture, now)
   return self.feed:capture(texture, now)
 end
 
--- Sends the captured frames that are ready to the encoder. Call once per
--- update.
+-- Sends the captured frames that are ready to the encoder, and every so often
+-- checks that the helper is still alive so a stream whose helper has quit (the
+-- goggles unplugged, say) is torn down even in flight, where nothing reads the
+-- status. Call once per update. Checking shells out, so it is throttled rather
+-- than run every frame.
+local POLLS_PER_STREAM_CHECK = 60
+
 function Link:poll()
   if self.feed then
     self.feed:deliver()
+  end
+  if self.stream_handle then
+    self.polls_since_check = (self.polls_since_check or 0) + 1
+    if self.polls_since_check >= POLLS_PER_STREAM_CHECK then
+      self.polls_since_check = 0
+      self:is_streaming()
+    end
   end
 end
 
