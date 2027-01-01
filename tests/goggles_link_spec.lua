@@ -1,0 +1,237 @@
+local goggles_link = require 'src.bridge.goggles_link'
+
+-- A fake runner: scripted results for run(), a spawn that hands back a handle
+-- that stays "running" until stopped, and a record of every command it saw.
+local function fake_runner()
+  local self = {
+    commands = {},
+    run_results = {},
+    spawn_ok = true,
+    handles = {},
+  }
+  function self.run(argv)
+    self.commands[#self.commands + 1] = argv
+    local result = table.remove(self.run_results, 1) or { ok = true, output = '', code = 0 }
+    return result.ok, result.output, result.code
+  end
+  function self.spawn(argv)
+    self.commands[#self.commands + 1] = argv
+    if not self.spawn_ok then
+      return nil, 'spawn refused'
+    end
+    local handle = { alive = true }
+    self.handles[#self.handles + 1] = handle
+    return handle
+  end
+  function self.running(handle)
+    return handle.alive == true
+  end
+  function self.stop(handle)
+    handle.alive = false
+    return true
+  end
+  return self
+end
+
+local function settings(overrides)
+  local s = {
+    helper = '/opt/goggles/link',
+    detect_args = { 'detect' },
+    install_args = { 'install-receiver' },
+    stream_args = { 'stream', '--size', '{width}x{height}', '--fps', '{fps}',
+                    '--bitrate', '{bitrate}', '--source', '{host}:{port}' },
+    host = '127.0.0.1',
+    port = 8554,
+    fps = 60,
+    bitrate_kbps = 8000,
+  }
+  for key, value in pairs(overrides or {}) do s[key] = value end
+  return s
+end
+
+local function video() return 1280, 720 end
+
+describe('goggles link', function()
+  it('validates its settings', function()
+    assert.has_error(function() goggles_link.new({ helper = '/x' }, video, fake_runner()) end)
+    assert.has_error(function()
+      goggles_link.new(settings({ detect_args = { 1 } }), video, fake_runner())
+    end)
+  end)
+
+  it('is unavailable until a helper is configured', function()
+    local runner = fake_runner()
+    local link = goggles_link.new(settings({ helper = '' }), video, runner)
+    assert.is_false(link:is_configured())
+    assert.are.equal('unavailable', link:detect())
+    assert.is_false((link:install_receiver()))
+    assert.is_false((link:start_stream()))
+    assert.are.equal(0, #runner.commands)
+    assert.matches('helper', link:status().message)
+  end)
+
+  it('builds commands from the helper path, video format and endpoint', function()
+    local runner = fake_runner()
+    local link = goggles_link.new(settings(), video, runner)
+    link:start_stream()
+    assert.are.same({
+      '/opt/goggles/link', 'stream', '--size', '1280x720', '--fps', '60',
+      '--bitrate', '8000', '--source', '127.0.0.1:8554',
+    }, runner.commands[1])
+  end)
+
+  it('rejects an unknown token in a command', function()
+    local link = goggles_link.new(settings({ detect_args = { '--bogus', '{nope}' } }), video, fake_runner())
+    assert.has_error(function() link:detect() end)
+  end)
+
+  it('reports goggles ready or absent from detect', function()
+    local runner = fake_runner()
+    runner.run_results = { { ok = true, output = 'ok', code = 0 } }
+    local link = goggles_link.new(settings(), video, runner)
+    assert.are.equal('ready', link:detect())
+    assert.are.equal('ready', link:status().goggles)
+
+    runner.run_results = { { ok = false, output = 'no device\nmore', code = 1 } }
+    assert.are.equal('absent', link:detect())
+    assert.matches('no device', link:status().message)
+    assert.is_nil(link:status().message:find('\n'))
+  end)
+
+  it('installs the receiver and tracks the outcome', function()
+    local runner = fake_runner()
+    local link = goggles_link.new(settings(), video, runner)
+    assert.are.equal('unknown', link:status().receiver)
+
+    runner.run_results = { { ok = true, output = 'done', code = 0 } }
+    assert.is_true((link:install_receiver()))
+    assert.are.equal('installed', link:status().receiver)
+    assert.are.same({ '/opt/goggles/link', 'install-receiver' }, runner.commands[1])
+  end)
+
+  it('surfaces the helper output when the install fails', function()
+    local runner = fake_runner()
+    runner.run_results = { { ok = false, output = 'root failed: locked\ntrace', code = 3 } }
+    local link = goggles_link.new(settings(), video, runner)
+    local ok, output = link:install_receiver()
+    assert.is_false(ok)
+    assert.are.equal('root failed: locked\ntrace', output)
+    assert.are.equal('failed', link:status().receiver)
+    assert.matches('code 3', link:status().message)
+    assert.matches('root failed: locked', link:status().message)
+  end)
+
+  it('starts and stops the streaming helper', function()
+    local runner = fake_runner()
+    local link = goggles_link.new(settings(), video, runner)
+    assert.are.equal('stopped', link:status().stream)
+
+    assert.is_true((link:start_stream()))
+    assert.are.equal('streaming', link:status().stream)
+    assert.are.equal('Link running', link.message)
+
+    link:stop_stream()
+    assert.are.equal('stopped', link:status().stream)
+    assert.is_false(runner.handles[1].alive)
+  end)
+
+  it('does not start a second streaming helper while one runs', function()
+    local runner = fake_runner()
+    local link = goggles_link.new(settings(), video, runner)
+    link:start_stream()
+    link:start_stream()
+    assert.are.equal(1, #runner.handles)
+  end)
+
+  it('notices when the streaming helper exits on its own', function()
+    local runner = fake_runner()
+    local link = goggles_link.new(settings(), video, runner)
+    link:start_stream()
+    runner.handles[1].alive = false
+    assert.is_false(link:is_streaming())
+    assert.are.equal('stopped', link:status().stream)
+    assert.matches('ended', link.message)
+  end)
+
+  it('reports a spawn failure instead of claiming the link started', function()
+    local runner = fake_runner()
+    runner.spawn_ok = false
+    local link = goggles_link.new(settings(), video, runner)
+    local ok, err = link:start_stream()
+    assert.is_false(ok)
+    assert.are.equal('spawn refused', err)
+    assert.are.equal('stopped', link:status().stream)
+  end)
+
+  it('closes by stopping the stream', function()
+    local runner = fake_runner()
+    local link = goggles_link.new(settings(), video, runner)
+    link:start_stream()
+    link:close()
+    assert.is_false(runner.handles[1].alive)
+  end)
+
+  it('uses the live video format for the command', function()
+    local runner = fake_runner()
+    local size = { w = 1920, h = 1080 }
+    local link = goggles_link.new(settings(), function() return size.w, size.h end, runner)
+    link:start_stream()
+    assert.are.equal('1920x1080', runner.commands[1][4])
+  end)
+
+  it('accepts the shipped goggles configuration', function()
+    assert.has_no.errors(function()
+      goggles_link.new(require 'data.input.goggles', video, fake_runner())
+    end)
+  end)
+end)
+
+describe('process runner', function()
+  local process = require 'src.bridge.process'
+
+  it('runs a program and captures its output and exit code', function()
+    local ok, output, code = process.run({ 'printf', 'hello' })
+    assert.is_true(ok)
+    assert.are.equal('hello', output)
+    assert.are.equal(0, code)
+  end)
+
+  it('reports a non-zero exit', function()
+    local ok, _, code = process.run({ 'sh', '-c', 'exit 7' })
+    assert.is_false(ok)
+    assert.are.equal(7, code)
+  end)
+
+  it('merges standard error into the output', function()
+    local ok, output = process.run({ 'sh', '-c', 'echo oops >&2; exit 1' })
+    assert.is_false(ok)
+    assert.matches('oops', output)
+  end)
+
+  it('passes arguments with spaces through untouched', function()
+    local _, output = process.run({ 'printf', '%s', 'a b  c' })
+    assert.are.equal('a b  c', output)
+  end)
+
+  it('spawns a background process, sees it running, and stops it', function()
+    local handle = assert(process.spawn({ 'sleep', '30' }))
+    assert.is_true(process.running(handle))
+    assert.is_true(process.stop(handle))
+    local stopped = false
+    for _ = 1, 50 do
+      if not process.running(handle) then stopped = true break end
+      os.execute('sleep 0.02')
+    end
+    assert.is_true(stopped)
+  end)
+
+  it('reports a short-lived background process as finished', function()
+    local handle = assert(process.spawn({ 'true' }))
+    local finished = false
+    for _ = 1, 50 do
+      if not process.running(handle) then finished = true break end
+      os.execute('sleep 0.02')
+    end
+    assert.is_true(finished)
+  end)
+end)
