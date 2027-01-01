@@ -20,6 +20,7 @@ local controls = require 'src.input.controls'
 local fixed_step = require 'src.util.fixed_step'
 local frontend = require 'src.ui.frontend'
 local goggles_link = require 'src.bridge.goggles_link'
+local goggles_settings = require 'src.util.goggles_settings'
 local http_fetch = require 'src.net.http_fetch'
 local hud = require 'src.render.hud'
 local lan = require 'src.net.lan'
@@ -58,6 +59,7 @@ local KINDS_DIRECTORY = 'data/kinds'
 local MODES_DIRECTORY = 'data/modes'
 local MAPS_DIRECTORY = 'assets/maps'
 local OPTIONS_FILE = 'options.txt'
+local GOGGLES_SETTINGS_FILE = 'goggles.txt'
 local DEFAULT_NAME = 'pilot'
 local SKY = { 0.53, 0.72, 0.9 }
 local METRES_PER_SECOND_TO_KMH = 3.6
@@ -73,9 +75,31 @@ local function server_address(cli, settings)
   return address.format(host, port)
 end
 
+-- The goggles link settings, saved beside the options in the save directory and
+-- independent of them. Defaults come from data/input/goggles.lua; a missing,
+-- partial or corrupt file falls back to those without failing startup.
+local function load_goggles_settings()
+  local store = goggles_settings.new(config.load('data.input.goggles'))
+  local saved = lovr.filesystem.read(GOGGLES_SETTINGS_FILE)
+  if saved then
+    for _, problem in ipairs(store:decode(saved)) do
+      log.warn('saved goggles settings: %s', problem)
+    end
+  end
+  return store
+end
+
+local function save_goggles_settings(store)
+  local ok, problem = lovr.filesystem.write(GOGGLES_SETTINGS_FILE, store:encode())
+  if not ok then
+    log.error('cannot save goggles settings: %s', tostring(problem))
+  end
+end
+
 -- The goggles link as the frontend's Goggles screen works it (ui/frontend.lua),
--- or nil when there is no link.
-local function goggles_controls(goggles)
+-- or nil when there is no link. `store` holds the pilot-editable settings;
+-- `persist` saves them; a valid change is applied to the live link at once.
+local function goggles_controls(goggles, store, persist)
   if not goggles then
     return nil
   end
@@ -83,14 +107,25 @@ local function goggles_controls(goggles)
     configured = function() return goggles:is_configured() end,
     status = function() return goggles:status() end,
     detect = function() return goggles:detect() end,
-    install_receiver = function() return goggles:install_receiver() end,
+    install_recorder = function() return goggles:install_recorder() end,
     start = function() return goggles:start_stream() end,
     stop = function() goggles:stop_stream() end,
+    settings = function() return store:snapshot() end,
+    apply = function(key, text)
+      local ok, problem = store:set(key, text)
+      if not ok then
+        return false, problem
+      end
+      persist()
+      goggles:reconfigure(store:link_settings())
+      return true
+    end,
   }
 end
 
 -- goggles: the goggles link, or nil when the view goes to a headset.
-local function new_frontend(cli, settings, pilot_options, goggles, with_splash)
+-- goggles_store: the pilot-editable link settings (nil with the link).
+local function new_frontend(cli, settings, pilot_options, goggles, goggles_store, with_splash)
   local servers = config.load('data.servers', SERVERS_SCHEMA)
   local files = lovr.filesystem.getDirectoryItems
   return frontend.new({
@@ -104,7 +139,7 @@ local function new_frontend(cli, settings, pilot_options, goggles, with_splash)
     list = { url = servers.list_url, refresh_interval = servers.refresh_interval },
     fetch = http_fetch.start,
     scan = function() return lan.scanner(settings.net.discovery) end,
-    goggles = goggles_controls(goggles),
+    goggles = goggles_controls(goggles, goggles_store, function() save_goggles_settings(goggles_store) end),
     splash = with_splash,
   })
 end
@@ -140,8 +175,9 @@ function client.install(cli)
   local name = cli.name or DEFAULT_NAME
   -- game is nil while the frontend is showing.
   local game, joining, front, pilot, stepper, display, target, pilot_options, menu
-  -- The link to FPV goggles, fed from the video target; nil with --vr.
-  local goggles
+  -- The link to FPV goggles, fed from the video target; nil with --vr. Its
+  -- pilot-editable settings live in goggles_store (the Settings screen edits it).
+  local goggles, goggles_store
   local camera_mounts = {}
   local ticks, frames = 0, 0
 
@@ -350,11 +386,12 @@ function client.install(cli)
     pilot = controls.new()
     if not cli.vr then
       target = make_target()
-      goggles = goggles_link.new(config.load('data.input.goggles'), function()
+      goggles_store = load_goggles_settings()
+      goggles = goggles_link.new(goggles_store:link_settings(), function()
         return target.width, target.height
       end)
     end
-    front = new_frontend(cli, settings, pilot_options, goggles, not direct)
+    front = new_frontend(cli, settings, pilot_options, goggles, goggles_store, not direct)
 
     if cli.connect then
       local server = server_address(cli, settings)

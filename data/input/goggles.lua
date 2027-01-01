@@ -1,14 +1,18 @@
 -- Integration with an external goggles link helper.
 --
--- DJI Goggles 3 take no video input on their own, so feeding them the
--- simulator's view needs a separate helper program that you supply and run on
--- your own goggles: it prepares the goggles to receive a feed and then accepts
--- that feed. That helper is NOT part of this project; this file only tells the
--- app how to invoke the one you have.
+-- Feeding the simulator's view to DJI Goggles 3 needs a separate helper program
+-- that you supply and run. That helper is NOT part of this project; this file
+-- only tells the app how to invoke the one you have.
 --
--- Until `helper` points at a real program the in-app goggles link stays
--- disabled and the setup screen says so. Nothing here is run automatically;
--- every step is started by the pilot from the setup screen.
+-- This file holds the defaults. The helper path and the stream endpoint
+-- (`helper`, `host`, `port`, `fps`, `bitrate_kbps`) are also editable in the app
+-- on the goggles Settings screen and saved to the save directory, so a pilot
+-- need not edit this file; a saved value overrides the default here. The command
+-- templates below are not editable in the app.
+--
+-- Until a helper path is set the in-app goggles link stays disabled and the
+-- Settings screen says so. Nothing here is run automatically; every step is
+-- started by the pilot from the goggles screen.
 --
 -- Each command is a list of arguments passed to `helper`. These tokens are
 -- substituted before the command runs:
@@ -35,12 +39,12 @@ return {
   -- Absolute path to the external goggles link helper. Empty disables the link.
   helper = '',
 
-  -- Check whether connected goggles are ready for a feed. Short-lived.
+  -- Check the connected goggles. Short-lived.
   detect_args = { 'detect' },
 
-  -- Prepare the goggles to receive a feed ("install the receiver"). Short-lived;
-  -- its output is shown to the pilot.
-  install_args = { 'install-receiver' },
+  -- Install the recorder on the goggles. Short-lived; its output is shown to the
+  -- pilot.
+  install_args = { 'install-recorder' },
 
   -- Start forwarding the app's video to the goggles. Long-running; the app
   -- leaves it running until the pilot stops the link or quits.

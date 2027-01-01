@@ -80,7 +80,7 @@ local function settings(overrides)
   local s = {
     helper = '/opt/goggles/link',
     detect_args = { 'detect' },
-    install_args = { 'install-receiver' },
+    install_args = { 'install-recorder' },
     stream_args = { 'stream', '--size', '{width}x{height}', '--fps', '{fps}',
                     '--bitrate', '{bitrate}', '--source', '{host}:{port}' },
     host = '127.0.0.1',
@@ -107,7 +107,7 @@ describe('goggles link', function()
     local link = goggles_link.new(settings({ helper = '' }), video, runner, fake_encoder())
     assert.is_false(link:is_configured())
     assert.are.equal('unavailable', link:detect())
-    assert.is_false((link:install_receiver()))
+    assert.is_false((link:install_recorder()))
     assert.is_false((link:start_stream()))
     assert.are.equal(0, #runner.commands)
     assert.matches('helper', link:status().message)
@@ -162,25 +162,25 @@ describe('goggles link', function()
     assert.is_nil(link:status().message:find('\n'))
   end)
 
-  it('installs the receiver and tracks the outcome', function()
+  it('installs the recorder and tracks the outcome', function()
     local runner = fake_runner()
     local link = goggles_link.new(settings(), video, runner, fake_encoder())
-    assert.are.equal('unknown', link:status().receiver)
+    assert.are.equal('unknown', link:status().recorder)
 
     runner.run_results = { { ok = true, output = 'done', code = 0 } }
-    assert.is_true((link:install_receiver()))
-    assert.are.equal('installed', link:status().receiver)
-    assert.are.same({ '/opt/goggles/link', 'install-receiver' }, runner.commands[1])
+    assert.is_true((link:install_recorder()))
+    assert.are.equal('installed', link:status().recorder)
+    assert.are.same({ '/opt/goggles/link', 'install-recorder' }, runner.commands[1])
   end)
 
   it('surfaces the helper output when the install fails', function()
     local runner = fake_runner()
     runner.run_results = { { ok = false, output = 'root failed: locked\ntrace', code = 3 } }
     local link = goggles_link.new(settings(), video, runner, fake_encoder())
-    local ok, output = link:install_receiver()
+    local ok, output = link:install_recorder()
     assert.is_false(ok)
     assert.are.equal('root failed: locked\ntrace', output)
-    assert.are.equal('failed', link:status().receiver)
+    assert.are.equal('failed', link:status().recorder)
     assert.matches('code 3', link:status().message)
     assert.matches('root failed: locked', link:status().message)
   end)
@@ -326,6 +326,81 @@ describe('goggles link', function()
     assert.has_no.errors(function()
       goggles_link.new(require 'data.input.goggles', video, fake_runner(), fake_encoder())
     end)
+  end)
+
+  it('uses the new endpoint for the next command after reconfigure', function()
+    local runner = fake_runner()
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
+    assert.is_true((link:reconfigure(settings({ host = 'box.test', port = 9000 }))))
+    link:start_stream()
+    local argv = runner.commands[1]
+    assert.are.equal('box.test:9000', argv[#argv])
+  end)
+
+  it('validates the settings handed to reconfigure', function()
+    local link = goggles_link.new(settings(), video, fake_runner(), fake_encoder())
+    assert.has_error(function() link:reconfigure(settings({ port = 'nope' })) end)
+    assert.has_error(function() link:reconfigure(settings({ detect_args = { 1 } })) end)
+  end)
+
+  it('restarts a running stream on the new settings', function()
+    local runner, encoder = fake_runner(), fake_encoder()
+    local link = goggles_link.new(settings(), video, runner, encoder)
+    assert.is_true((link:start_stream()))
+    assert.is_true((link:reconfigure(settings({ port = 9000 }))))
+    assert.are.equal('streaming', link:status().stream)
+    -- The first encoder and helper were stopped, and a second pair started on
+    -- the new port, so nothing keeps running on the old settings.
+    assert.is_true(encoder.streams[1].stopped)
+    assert.are.equal(8554, encoder.started[1].port)
+    assert.are.equal(9000, encoder.started[2].port)
+    assert.is_false(runner.handles[1].alive)
+    assert.is_true(runner.handles[2].alive)
+  end)
+
+  it('stops a running stream and stays unconfigured when the helper is cleared', function()
+    local runner, encoder = fake_runner(), fake_encoder()
+    local link = goggles_link.new(settings(), video, runner, encoder)
+    link:start_stream()
+    assert.is_true((link:reconfigure(settings({ helper = '' }))))
+    assert.is_false(link:is_configured())
+    assert.are.equal('stopped', link:status().stream)
+    assert.is_true(encoder.streams[1].stopped)
+    assert.is_false(runner.handles[1].alive)
+    assert.are.equal(1, #runner.handles)
+  end)
+
+  it('reports when a running stream cannot restart on the new settings', function()
+    local runner, encoder = fake_runner(), fake_encoder()
+    local link = goggles_link.new(settings(), video, runner, encoder)
+    link:start_stream()
+    encoder.problem = 'no encoder here'
+    local ok, reason = link:reconfigure(settings({ port = 9000 }))
+    assert.is_false(ok)
+    assert.are.equal('no encoder here', reason)
+    assert.are.equal('stopped', link:status().stream)
+  end)
+
+  it('clears the detect and recorder results when the helper changes', function()
+    local runner = fake_runner()
+    runner.run_results = { { ok = true, output = 'ok' }, { ok = true, output = 'done' } }
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
+    assert.are.equal('ready', link:detect())
+    assert.is_true((link:install_recorder()))
+    link:reconfigure(settings({ helper = '/opt/other/link' }))
+    assert.are.equal('unknown', link:status().goggles)
+    assert.are.equal('unknown', link:status().recorder)
+  end)
+
+  it('keeps the detect and recorder results when only the endpoint changes', function()
+    local runner = fake_runner()
+    runner.run_results = { { ok = true, output = 'ok' }, { ok = true, output = 'done' } }
+    local link = goggles_link.new(settings(), video, runner, fake_encoder())
+    link:detect()
+    link:install_recorder()
+    link:reconfigure(settings({ port = 9000 }))
+    assert.are.equal('ready', link:status().goggles)
+    assert.are.equal('installed', link:status().recorder)
   end)
 end)
 

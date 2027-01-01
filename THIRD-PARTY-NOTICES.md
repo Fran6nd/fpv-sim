@@ -94,9 +94,9 @@ This separation is deliberate, for two reasons:
    to AGPL terms. Invoking a separate program at arm's length (mere aggregation)
    keeps the two as distinct programs and avoids pulling AGPL obligations onto this
    project or its releases.
-2. **Scope.** The helper performs privileged, device-specific setup on the goggles
-   that this project neither reproduces nor ships. Orchestrating a user-installed
-   tool — rather than embedding it — is the right boundary regardless of license.
+2. **Scope.** The helper installs a recorder on the goggles that this project
+   neither reproduces nor ships. Orchestrating a user-installed tool — rather than
+   embedding it — is the right boundary regardless of license.
 
 **Recommendation: do not add the helper as a git submodule and do not ship it with
 releases.** Document, for users, that they install it themselves and set the helper

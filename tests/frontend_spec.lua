@@ -599,7 +599,7 @@ describe('frontend', function()
       local link = {
         configured = true,
         goggles = 'unknown',
-        receiver = 'unknown',
+        recorder = 'unknown',
         stream = 'stopped',
         video = nil,
         message = 'Ready',
@@ -607,6 +607,7 @@ describe('frontend', function()
         installs = true,
         starts = true,
         calls = {},
+        values = { helper = '', host = '127.0.0.1', port = 8554, fps = 60, bitrate_kbps = 8000 },
       }
       for key, value in pairs(overrides or {}) do
         link[key] = value
@@ -619,7 +620,7 @@ describe('frontend', function()
         status = function()
           return {
             goggles = link.goggles,
-            receiver = link.receiver,
+            recorder = link.recorder,
             stream = link.stream,
             video = link.video,
             message = link.message,
@@ -631,10 +632,10 @@ describe('frontend', function()
           link.message = link.detects == 'ready' and 'Goggles ready' or 'Goggles not found: no device'
           return link.detects
         end,
-        install_receiver = function()
-          called('install_receiver')
-          link.receiver = link.installs and 'installed' or 'failed'
-          link.message = link.installs and 'Receiver installed on the goggles' or 'Receiver install failed (code 3): busy'
+        install_recorder = function()
+          called('install_recorder')
+          link.recorder = link.installs and 'installed' or 'failed'
+          link.message = link.installs and 'Recorder installed on the goggles' or 'Recorder install failed (code 3): busy'
           if link.installs then
             return true
           end
@@ -655,6 +656,35 @@ describe('frontend', function()
           link.stream = 'stopped'
           link.message = 'Link stopped'
         end,
+        settings = function()
+          local snapshot = {}
+          for key, value in pairs(link.values) do
+            snapshot[key] = value
+          end
+          return snapshot
+        end,
+        -- Mimics the settings store just enough to drive the screen: a helper or
+        -- host string is taken (empty host refused), the numbers must be whole.
+        apply = function(key, text)
+          called('apply:' .. key)
+          if key == 'helper' then
+            link.values.helper = text
+            link.configured = text ~= ''
+            return true
+          elseif key == 'host' then
+            if text == '' then
+              return false, 'Host must not be empty'
+            end
+            link.values.host = text
+            return true
+          end
+          local number = tonumber(text)
+          if not number or number % 1 ~= 0 then
+            return false, key .. ' must be a whole number'
+          end
+          link.values[key] = number
+          return true
+        end,
       }
       return controls, link
     end
@@ -668,11 +698,29 @@ describe('frontend', function()
       return f, link
     end
 
+    -- A frontend on the goggles Settings screen. Settings is the fourth goggles
+    -- row, so it is reached with three downs from Detect and then enter.
+    local function on_settings_screen(overrides)
+      local f, link = on_goggles_screen(overrides)
+      press(f, 'down', 'down', 'down', 'return')
+      assert.are.equal('goggles_settings', f:screen())
+      return f, link
+    end
+
+    local function made_call(link, name)
+      for _, call in ipairs(link.calls) do
+        if call == name then
+          return true
+        end
+      end
+      return false
+    end
+
     it('adds a Goggles row to the main menu when the app has a link', function()
       local f = new_frontend({ goggles = new_link() })
       local view = f:view()
       assert.are.same({ 'Solo', 'Multiplayer', 'Drone', 'Level', 'Goggles', 'Options', 'Quit' }, labels(view))
-      assert.are.equal('detect, install the receiver, stream', view.rows[5].detail)
+      assert.are.equal('detect, install the recorder, stream', view.rows[5].detail)
       press(f, 'up', 'return')
       assert.are.same({ { type = 'quit' } }, requests(f))
     end)
@@ -690,31 +738,37 @@ describe('frontend', function()
       local f = on_goggles_screen()
       local view = f:view()
       assert.are.equal('GOGGLES', view.title)
-      assert.are.same({ 'Detect goggles', 'Install receiver on goggles', 'Start stream', 'Back' }, labels(view))
+      assert.are.same(
+        { 'Detect goggles', 'Install recorder on goggles', 'Start stream', 'Settings', 'Back' }, labels(view))
       assert.are.equal('not checked yet', view.rows[1].detail)
       assert.are.equal('not installed in this session', view.rows[2].detail)
       assert.are.equal('stopped', view.rows[3].detail)
+      assert.are.equal('helper path and stream endpoint', view.rows[4].detail)
       assert.are.same({ tone = 'dim', text = 'Ready' }, view.status)
       assert.is_nil(view.rows[1].tone)
+      assert.is_nil(view.rows[4].tone)
     end)
 
     it('says so and disables the actions when no helper is set', function()
-      local f, link = on_goggles_screen({ configured = false, message = 'Set the helper path' })
+      local f, link = on_goggles_screen({ configured = false })
       local view = f:view()
       assert.are.equal('warn', view.status.tone)
-      assert.is_truthy(view.status.text:find('data/input/goggles.lua', 1, true))
+      assert.is_truthy(view.status.text:find('Settings', 1, true))
       for row = 1, 3 do
         assert.are.equal('dim', view.rows[row].tone)
         assert.are.equal('unavailable', view.rows[row].detail)
       end
+      -- Settings stays available (it is where a helper is set) and so does Back.
       assert.is_nil(view.rows[4].tone)
+      assert.are.equal('set the helper path to enable the link', view.rows[4].detail)
+      assert.is_nil(view.rows[5].tone)
       for _ = 1, 3 do
         press(f, 'return')
         f:update(0.1)
         f:update(0.1)
         local notice = f:view().notice
         assert.are.equal('warn', notice.tone)
-        assert.is_truthy(notice.text:find('data/input/goggles.lua', 1, true))
+        assert.is_truthy(notice.text:find('Settings', 1, true))
         press(f, 'down')
         assert.is_nil(f:view().notice)
       end
@@ -747,19 +801,19 @@ describe('frontend', function()
       assert.are.same({ tone = 'error', text = 'Goggles not found: no device' }, view.status)
     end)
 
-    it('installs the receiver, showing it as installing meanwhile', function()
+    it('installs the recorder, showing it as installing meanwhile', function()
       local f, link = on_goggles_screen()
       press(f, 'down', 'return')
       f:update(0.1)
       local view = f:view()
       assert.are.equal('installing...', view.rows[2].detail)
-      assert.are.same({ tone = 'dim', text = 'Installing the receiver on the goggles...' }, view.status)
+      assert.are.same({ tone = 'dim', text = 'Installing the recorder on the goggles...' }, view.status)
       assert.are.same({}, link.calls)
       f:update(0.1)
-      assert.are.same({ 'install_receiver' }, link.calls)
+      assert.are.same({ 'install_recorder' }, link.calls)
       view = f:view()
       assert.are.equal('installed', view.rows[2].detail)
-      assert.are.same({ tone = 'dim', text = 'Receiver installed on the goggles' }, view.status)
+      assert.are.same({ tone = 'dim', text = 'Recorder installed on the goggles' }, view.status)
     end)
 
     it('reports a failed install', function()
@@ -769,7 +823,7 @@ describe('frontend', function()
       f:update(0.1)
       local view = f:view()
       assert.are.equal('failed', view.rows[2].detail)
-      assert.are.same({ tone = 'error', text = 'Receiver install failed (code 3): busy' }, view.status)
+      assert.are.same({ tone = 'error', text = 'Recorder install failed (code 3): busy' }, view.status)
     end)
 
     it('ignores keys while a step is about to run', function()
@@ -840,9 +894,149 @@ describe('frontend', function()
 
     it('refuses controls that are incomplete', function()
       local controls = new_link()
-      controls.install_receiver = nil
+      controls.install_recorder = nil
       assert.has_error(function() new_frontend({ goggles = controls }) end)
       assert.has_error(function() new_frontend({ goggles = true }) end)
+    end)
+
+    describe('settings screen', function()
+      local CONFIGURED = {
+        configured = true,
+        values = { helper = '/opt/link', host = '127.0.0.1', port = 8554, fps = 60, bitrate_kbps = 8000 },
+      }
+
+      it('opens from the goggles screen even with no helper set', function()
+        local f = on_settings_screen({ configured = false })
+        local view = f:view()
+        assert.are.equal('GOGGLES SETTINGS', view.title)
+        assert.are.same(
+          { 'Helper path', 'Host', 'Port', 'FPS', 'Bitrate (kbps)', 'Back' }, labels(view))
+        assert.are.equal('not set - link disabled', view.rows[1].detail)
+        assert.are.equal('127.0.0.1', view.rows[2].detail)
+        assert.are.equal('8554', view.rows[3].detail)
+        assert.are.equal('60', view.rows[4].detail)
+        assert.are.equal('8000', view.rows[5].detail)
+        assert.are.equal('warn', view.status.tone)
+      end)
+
+      it('edits the port through a text field and saves the new value', function()
+        local f, link = on_settings_screen({ configured = false })
+        press(f, 'down', 'down', 'return')
+        local view = f:view()
+        assert.are.equal('Port', view.field.label)
+        assert.are.equal('8554', view.field.text)
+        press(f, 'backspace', 'backspace', 'backspace', 'backspace')
+        f:text('9000')
+        assert.are.equal('9000', f:view().field.text)
+        press(f, 'return')
+        view = f:view()
+        assert.is_nil(view.field)
+        assert.are.equal('9000', view.rows[3].detail)
+        assert.are.equal(9000, link.values.port)
+        assert.is_true(made_call(link, 'apply:port'))
+      end)
+
+      it('refuses a number it cannot read and keeps editing with an error', function()
+        local f, link = on_settings_screen({ configured = false })
+        press(f, 'down', 'down', 'return')
+        press(f, 'backspace', 'backspace', 'backspace', 'backspace')
+        f:text('abc')
+        press(f, 'return')
+        local view = f:view()
+        assert.is_not_nil(view.field)
+        assert.are.equal('error', view.notice.tone)
+        assert.matches('whole number', view.notice.text)
+        assert.are.equal(8554, link.values.port)
+      end)
+
+      it('takes the host as free text, spaces and letters and all', function()
+        local f, link = on_settings_screen({ configured = false })
+        press(f, 'down', 'return')
+        assert.are.equal('Host', f:view().field.label)
+        for _ = 1, #'127.0.0.1' do
+          press(f, 'backspace')
+        end
+        f:text('my box.test')
+        press(f, 'return')
+        assert.are.equal('my box.test', link.values.host)
+        assert.are.equal('my box.test', f:view().rows[2].detail)
+      end)
+
+      it('refuses an empty host', function()
+        local f, link = on_settings_screen({ configured = false })
+        press(f, 'down', 'return')
+        for _ = 1, #'127.0.0.1' do
+          press(f, 'backspace')
+        end
+        press(f, 'return')
+        assert.are.equal('error', f:view().notice.tone)
+        assert.matches('Host', f:view().notice.text)
+        assert.are.equal('127.0.0.1', link.values.host)
+      end)
+
+      it('sets the helper path and the link turns configured', function()
+        local f, link = on_settings_screen({ configured = false })
+        press(f, 'return')
+        assert.are.equal('Helper path', f:view().field.label)
+        assert.are.equal('', f:view().field.text)
+        f:text('/opt/goggles/link')
+        press(f, 'return')
+        assert.is_true(link.configured)
+        assert.are.equal('/opt/goggles/link', link.values.helper)
+        assert.are.equal('/opt/goggles/link', f:view().rows[1].detail)
+        assert.are.equal('dim', f:view().status.tone)
+        press(f, 'escape')
+        assert.are.equal('goggles', f:screen())
+        local view = f:view()
+        assert.is_nil(view.rows[1].tone)
+        assert.are.equal('not checked yet', view.rows[1].detail)
+      end)
+
+      it('clears the helper path and the link is disabled again', function()
+        local f, link = on_settings_screen(CONFIGURED)
+        assert.are.equal('/opt/link', f:view().rows[1].detail)
+        press(f, 'return')
+        for _ = 1, #'/opt/link' do
+          press(f, 'backspace')
+        end
+        assert.are.equal('', f:view().field.text)
+        press(f, 'return')
+        assert.is_false(link.configured)
+        assert.are.equal('not set - link disabled', f:view().rows[1].detail)
+        assert.are.equal('warn', f:view().status.tone)
+      end)
+
+      it('cancels an edit with escape, leaving the value untouched', function()
+        local f, link = on_settings_screen({ configured = false })
+        press(f, 'down', 'down', 'return')
+        f:text('99')
+        assert.are.equal('855499', f:view().field.text)
+        press(f, 'escape')
+        assert.is_nil(f:view().field)
+        assert.are.equal(8554, link.values.port)
+        assert.are.equal('8554', f:view().rows[3].detail)
+        assert.is_false(made_call(link, 'apply:port'))
+      end)
+
+      it('leaves the screen from the Back row and on escape', function()
+        local f = on_settings_screen({ configured = false })
+        press(f, 'up', 'return')
+        assert.are.equal('goggles', f:screen())
+        press(f, 'return')
+        assert.are.equal('goggles_settings', f:screen())
+        press(f, 'escape')
+        assert.are.equal('goggles', f:screen())
+      end)
+
+      it('shows the tail of a long helper path while editing', function()
+        local f = on_settings_screen({ configured = false })
+        press(f, 'return')
+        f:text('/very/long/' .. ('deep/'):rep(20) .. 'helper')
+        local shown = f:view().field.text
+        assert.is_true(#shown <= 30)
+        assert.are.equal('...', shown:sub(1, 3))
+        assert.is_truthy(shown:find('helper', 1, true))
+      end)
     end)
   end)
 

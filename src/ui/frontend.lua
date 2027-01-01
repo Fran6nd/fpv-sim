@@ -25,14 +25,18 @@
 -- passes in the controls the Goggles screen works it with:
 --
 --   configured()        -> boolean   false until a link helper is set
---   status()            -> { goggles, receiver, stream, video, message }, the
+--   status()            -> { goggles, recorder, stream, video, message }, the
 --                          link's own status table
 --   detect()            -> 'ready' | 'absent' | 'unavailable'
---   install_receiver()  -> true, or false and the helper's output
+--   install_recorder()  -> true, or false and the helper's output
 --   start()             -> true, or false and why the stream did not start
 --   stop()
+--   settings()          -> { helper, host, port, fps, bitrate_kbps }, the
+--                          pilot-editable link settings the Settings screen shows
+--   apply(key, text)    -> true, or false and why the text was rejected; a valid
+--                          change is saved and applied to the live link at once
 --
--- detect() and install_receiver() return only once the helper has finished, so
+-- detect() and install_recorder() return only once the helper has finished, so
 -- the screen shows what it is about to do for a frame before calling them.
 -- status() may cost a check on the helper process, so it is sampled a few
 -- times a second and after each action rather than every frame.
@@ -52,6 +56,12 @@ local SPLASH_DURATION = SPLASH_FADE_IN + SPLASH_HOLD + SPLASH_FADE_OUT
 local VISIBLE_ROWS = 9
 local MAX_ADDRESS_LENGTH = 64
 local MAX_NAME_SHOWN = 28
+-- A goggles setting the pilot types (a helper path most of all); long enough for
+-- a deep path, short enough that the saved line stays one sane line.
+local MAX_SETTING_LENGTH = 200
+-- Longest setting value shown whole in a row or the edit field; longer ones show
+-- their tail, where the path name and the caret are.
+local SETTING_SHOWN = 30
 local METRES_PER_SECOND_TO_KMH = 3.6
 -- Seconds between two samples of the goggles link's status.
 local LINK_REFRESH = 0.25
@@ -275,7 +285,7 @@ local function goggles_summary(self)
   if not self.goggles.configured() then
     return 'not set up'
   end
-  return self.link.status.stream == 'streaming' and 'streaming' or 'detect, install the receiver, stream'
+  return self.link.status.stream == 'streaming' and 'streaming' or 'detect, install the recorder, stream'
 end
 
 local MAIN_ROWS = {
@@ -460,12 +470,12 @@ SCREENS.map = {
 -- Goggles: setting up and running the video link to FPV goggles
 ---------------------------------------------------------------------------------
 
-local GOGGLES_ITEMS = { 'detect', 'install', 'stream', 'back' }
-local GOGGLES_UNSET = 'No goggles link helper is set. Name one as `helper` in data/input/goggles.lua, then restart.'
-local GOGGLES_UNAVAILABLE = 'Unavailable until a helper is set in data/input/goggles.lua.'
+local GOGGLES_ITEMS = { 'detect', 'install', 'stream', 'settings', 'back' }
+local GOGGLES_UNSET = 'No goggles link helper is set. Open Settings and enter the path to the helper program.'
+local GOGGLES_UNAVAILABLE = 'Unavailable until a helper is set. Open Settings to set one.'
 
 local GOGGLES_STATES = { unknown = 'not checked yet', ready = 'ready', absent = 'not found' }
-local RECEIVER_STATES = {
+local RECORDER_STATES = {
   unknown = 'not installed in this session',
   installing = 'installing...',
   installed = 'installed',
@@ -480,8 +490,8 @@ local GOGGLES_STEPS = {
     run = function(controls) return controls.detect() == 'ready' end,
   },
   install = {
-    busy = 'Installing the receiver on the goggles...',
-    run = function(controls) return controls.install_receiver() == true end,
+    busy = 'Installing the recorder on the goggles...',
+    run = function(controls) return controls.install_recorder() == true end,
   },
 }
 
@@ -515,11 +525,11 @@ local function goggles_rows(self, status)
   local streaming = status.stream == 'streaming'
   local rows = {
     { label = 'Detect goggles', detail = GOGGLES_STATES[status.goggles] },
-    { label = 'Install receiver on goggles', detail = RECEIVER_STATES[status.receiver] },
+    { label = 'Install recorder on goggles', detail = RECORDER_STATES[status.recorder] },
     { label = streaming and 'Stop stream' or 'Start stream', detail = stream_detail(status) },
   }
   if self.link.pending == 'install' then
-    rows[2].detail = RECEIVER_STATES.installing
+    rows[2].detail = RECORDER_STATES.installing
   end
   if streaming and status.video and status.video.problem then
     rows[3].tone = 'warn'
@@ -530,6 +540,12 @@ local function goggles_rows(self, status)
       row.detail = 'unavailable'
     end
   end
+  -- Settings is reachable even with no helper set; that is where one is set.
+  rows[#rows + 1] = {
+    label = 'Settings',
+    detail = self.goggles.configured() and 'helper path and stream endpoint'
+      or 'set the helper path to enable the link',
+  }
   rows[#rows + 1] = { label = 'Back', detail = '' }
   return rows
 end
@@ -563,6 +579,8 @@ SCREENS.goggles = {
       close(self)
     elseif not SELECT_KEYS[key] then
       move_cursor(self, 'goggles', key, #GOGGLES_ITEMS)
+    elseif item == 'settings' then
+      open(self, 'goggles_settings')
     elseif not self.goggles.configured() then
       self.notice = { tone = 'warn', text = GOGGLES_UNAVAILABLE }
     elseif item == 'stream' then
@@ -583,6 +601,149 @@ SCREENS.goggles = {
     else
       view.status = { tone = link.failed and 'error' or 'dim', text = status.message }
     end
+    return view
+  end,
+}
+
+---------------------------------------------------------------------------------
+-- Goggles settings: the helper path and the stream endpoint, set in the app
+---------------------------------------------------------------------------------
+
+-- The editable link settings, in the order shown. Keys match the settings store
+-- (util/goggles_settings.lua): host is free text, the three numbers are typed
+-- and validated when saved. The helper path has no file picker; LÖVR has no
+-- native open dialog, so it is typed or pasted.
+local GOGGLES_FIELDS = {
+  { key = 'helper', label = 'Helper path',
+    hint = 'Full path to the helper program. Leave empty to disable the link. Type or paste it; there is no file picker.' },
+  { key = 'host', label = 'Host',
+    hint = 'Where the app sends the encoded video for the helper to forward.' },
+  { key = 'port', label = 'Port', hint = 'The port the app sends video to, 1 to 65535.' },
+  { key = 'fps', label = 'FPS', hint = 'Frames per second the video is encoded at, a whole number.' },
+  { key = 'bitrate_kbps', label = 'Bitrate (kbps)',
+    hint = 'Target video bitrate in kilobits per second, a whole number.' },
+}
+
+local function goggles_field(key)
+  for _, field in ipairs(GOGGLES_FIELDS) do
+    if field.key == key then
+      return field
+    end
+  end
+  return nil
+end
+
+-- A value shortened for display: a long one (a deep helper path) keeps its tail,
+-- where the file name and the text caret are.
+local function setting_tail(text)
+  if #text <= SETTING_SHOWN then
+    return text
+  end
+  return '...' .. text:sub(#text - SETTING_SHOWN + 4)
+end
+
+local function setting_row_detail(field, value)
+  if field.key == 'helper' and value == '' then
+    return 'not set - link disabled'
+  end
+  return setting_tail(tostring(value))
+end
+
+local function settings_form_status(values)
+  if values.helper == '' then
+    return { tone = 'warn',
+      text = 'The link stays disabled until the helper path is set. Type or paste it; there is no file picker.' }
+  end
+  return { tone = 'dim', text = 'The helper runs the link; host and port are where the app sends its video.' }
+end
+
+-- Takes any printable character; a path holds many kinds. Control characters (a
+-- pasted newline, say) are dropped so a saved value stays one line.
+local function append_setting_text(editing, text)
+  for character in text:gmatch('[^%c]') do
+    if #editing.text < MAX_SETTING_LENGTH then
+      editing.text = editing.text .. character
+    end
+  end
+end
+
+local function commit_setting(self)
+  local editing = self.settings_form.editing
+  local ok, problem = self.goggles.apply(editing.key, editing.text)
+  if not ok then
+    self.notice = { tone = 'error', text = problem }
+    return
+  end
+  self.settings_form.values = self.goggles.settings()
+  self.settings_form.editing = nil
+  refresh_link(self)
+end
+
+SCREENS.goggles_settings = {
+  enter = function(self)
+    self.settings_form = { values = self.goggles.settings(), editing = nil }
+  end,
+
+  leave = function(self)
+    self.settings_form = nil
+  end,
+
+  -- In the list, enter edits the field under the cursor (or leaves on Back); a
+  -- field is edited as text, with enter to save and escape to cancel. Opening
+  -- an editor only on enter (never space) keeps the key that opened it from
+  -- also being typed into the value.
+  key = function(self, key)
+    local editing = self.settings_form.editing
+    if editing then
+      if key == 'escape' then
+        self.settings_form.editing = nil
+      elseif key == 'backspace' then
+        editing.text = editing.text:sub(1, -2)
+      elseif key == 'return' or key == 'kpenter' then
+        commit_setting(self)
+      end
+      return
+    end
+    local count = #GOGGLES_FIELDS + 1
+    if BACK_KEYS[key] then
+      close(self)
+    elseif key == 'return' or key == 'kpenter' then
+      local field = GOGGLES_FIELDS[math.min(self.cursor.goggles_settings, count)]
+      if field then
+        self.settings_form.editing = { key = field.key, text = tostring(self.settings_form.values[field.key]) }
+      else
+        close(self)
+      end
+    else
+      move_cursor(self, 'goggles_settings', key, count)
+    end
+  end,
+
+  text = function(self, text)
+    local form = self.settings_form
+    if form and form.editing then
+      append_setting_text(form.editing, text)
+    end
+  end,
+
+  view = function(self)
+    local form = self.settings_form
+    if form.editing then
+      local field = goggles_field(form.editing.key)
+      local view = list_view(self, 'goggles_settings', 'GOGGLES SETTINGS', {},
+        'type the value    enter save    esc cancel')
+      view.field = { label = field.label, text = setting_tail(form.editing.text) }
+      view.status = { tone = 'dim', text = field.hint }
+      return view
+    end
+    local rows = {}
+    for index, field in ipairs(GOGGLES_FIELDS) do
+      rows[index] = { label = field.label, detail = setting_row_detail(field, form.values[field.key]) }
+    end
+    rows[#rows + 1] = { label = 'Back', detail = '' }
+    local view = list_view(self, 'goggles_settings', 'GOGGLES SETTINGS', rows,
+      'up/down select    enter edit    esc back')
+    view.status = settings_form_status(form.values)
     return view
   end,
 }
@@ -856,7 +1017,8 @@ local function need(options, field, kind)
   return options[field]
 end
 
-local GOGGLES_CONTROLS = { 'configured', 'status', 'detect', 'install_receiver', 'start', 'stop' }
+local GOGGLES_CONTROLS =
+  { 'configured', 'status', 'detect', 'install_recorder', 'start', 'stop', 'settings', 'apply' }
 
 -- The goggles controls the app passed in, or nil when it offers no link.
 local function goggles_controls(options)
@@ -933,7 +1095,7 @@ local function current(self)
 end
 
 -- The id of the screen on top: 'splash', 'main', 'drone', 'level', 'map', 'goggles',
--- 'options', 'multiplayer', 'servers', 'lan' or 'direct'.
+-- 'goggles_settings', 'options', 'multiplayer', 'servers', 'lan' or 'direct'.
 function Frontend:screen()
   return self.stack[#self.stack]
 end

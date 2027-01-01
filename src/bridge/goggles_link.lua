@@ -2,8 +2,8 @@
 --
 -- This module contains no goggles-specific logic of its own: it builds command
 -- lines from the configuration, runs the helper the pilot supplied, and tracks
--- what state the link is in. The helper does the work of preparing the goggles
--- and carrying the video; this only starts and stops it and reports progress.
+-- what state the link is in. The helper does its own work; this module only
+-- starts and stops it and reports progress.
 --
 -- While the link is streaming it also produces the video the helper forwards:
 -- the FPV video target is encoded to H.264 and sent as RTP over UDP to the
@@ -19,7 +19,7 @@
 -- States (link:status() returns these):
 --   configured   false when `helper` is empty; the link is unavailable
 --   goggles      'unknown' | 'ready' | 'absent'   last detect() result
---   receiver     'unknown' | 'installing' | 'installed' | 'failed'
+--   recorder     'unknown' | 'installing' | 'installed' | 'failed'
 --   stream       'stopped' | 'streaming'
 --   video        while streaming: frames captured, delivered and skipped, and
 --                the last video problem if any; nil while stopped
@@ -42,6 +42,9 @@ local SCHEMA = {
   bitrate_kbps = 'number',
 }
 
+-- Shown while no helper is set; the pilot sets one on the Settings screen.
+local UNSET_MESSAGE = 'Set the helper path on the goggles Settings screen'
+
 local Link = {}
 Link.__index = Link
 
@@ -53,30 +56,59 @@ local function check_args(source, name, args)
   end
 end
 
+local function validate_settings(settings)
+  config.validate('data.input.goggles', settings, SCHEMA)
+  for _, name in ipairs({ 'detect_args', 'install_args', 'stream_args' }) do
+    check_args('data.input.goggles', name, settings[name])
+  end
+end
+
 -- settings: a data/input/goggles.lua table. video: a function returning the
 -- current width, height for the feed (the setup screen's video format).
 -- runner: a process runner; encoder: a video encoder module. Both are optional
 -- and the real ones are used when omitted.
 function goggles_link.new(settings, video, runner, encoder)
-  config.validate('data.input.goggles', settings, SCHEMA)
-  for _, name in ipairs({ 'detect_args', 'install_args', 'stream_args' }) do
-    check_args('data.input.goggles', name, settings[name])
-  end
+  validate_settings(settings)
   return setmetatable({
     settings = settings,
     video = video,
     runner = runner or require 'src.bridge.process',
     encoder = encoder or require 'src.bridge.goggles_encoder',
     goggles = 'unknown',
-    receiver = 'unknown',
+    recorder = 'unknown',
     stream_handle = nil,
     feed = nil,
-    message = settings.helper == '' and 'Set the helper path in data/input/goggles.lua' or 'Ready',
+    message = settings.helper == '' and UNSET_MESSAGE or 'Ready',
   }, Link)
 end
 
 function Link:is_configured()
   return self.settings.helper ~= ''
+end
+
+-- Replaces the link's settings while the app runs, so a change on the Settings
+-- screen takes effect without a restart. A stream that is running is stopped
+-- and, when the new settings still name a helper, started again on them, so it
+-- never carries on with stale settings. Changing the helper itself clears the
+-- detect and recorder results, which belong to the old program. Returns true,
+-- or false and a reason when a running stream could not be started again.
+function Link:reconfigure(settings)
+  validate_settings(settings)
+  local helper_changed = settings.helper ~= self.settings.helper
+  local was_streaming = self:is_streaming()
+  if was_streaming then
+    self:stop_stream()
+  end
+  self.settings = settings
+  if helper_changed then
+    self.goggles = 'unknown'
+    self.recorder = 'unknown'
+  end
+  if was_streaming and settings.helper ~= '' then
+    return self:start_stream()
+  end
+  self.message = settings.helper == '' and UNSET_MESSAGE or 'Ready'
+  return true
 end
 
 -- Fills {tokens} in a command's arguments from the current video format and the
@@ -124,22 +156,22 @@ function Link:detect()
   return self.goggles
 end
 
--- Runs the helper's receiver install on the goggles. Returns true on success;
--- on failure returns false and the helper's output, and leaves receiver 'failed'.
-function Link:install_receiver()
+-- Runs the helper's recorder install on the goggles. Returns true on success;
+-- on failure returns false and the helper's output, and leaves recorder 'failed'.
+function Link:install_recorder()
   if not require_configured(self) then
     return false, self.message
   end
-  self.receiver = 'installing'
-  self.message = 'Installing receiver on the goggles...'
+  self.recorder = 'installing'
+  self.message = 'Installing recorder on the goggles...'
   local ok, output, code = self.runner.run(self:command(self.settings.install_args))
   if ok then
-    self.receiver = 'installed'
-    self.message = 'Receiver installed on the goggles'
+    self.recorder = 'installed'
+    self.message = 'Recorder installed on the goggles'
     return true
   end
-  self.receiver = 'failed'
-  self.message = ('Receiver install failed (code %s): %s'):format(tostring(code), self:first_line(output))
+  self.recorder = 'failed'
+  self.message = ('Recorder install failed (code %s): %s'):format(tostring(code), self:first_line(output))
   return false, output
 end
 
@@ -263,7 +295,7 @@ function Link:status()
   return {
     configured = self:is_configured(),
     goggles = self.goggles,
-    receiver = self.receiver,
+    recorder = self.recorder,
     stream = self:is_streaming() and 'streaming' or 'stopped',
     video = video_status(self.feed),
     message = self.message,
