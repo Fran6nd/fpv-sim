@@ -158,12 +158,16 @@ static CFDictionaryRef source_attributes(const ge_backend_config* config) {
 }
 
 /* Low-latency rate control makes the encoder emit every frame at once and
- * hold the bitrate tightly. */
+ * hold the bitrate tightly. Returns NULL on a system older than the mode
+ * (macOS 11.3); the engine itself runs on macOS 11.0. */
 static CFDictionaryRef low_latency_specification(void) {
-  const void* keys[] = { kVTVideoEncoderSpecification_EnableLowLatencyRateControl };
-  const void* values[] = { kCFBooleanTrue };
-  return CFDictionaryCreate(kCFAllocatorDefault, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
-                            &kCFTypeDictionaryValueCallBacks);
+  if (__builtin_available(macOS 11.3, *)) {
+    const void* keys[] = { kVTVideoEncoderSpecification_EnableLowLatencyRateControl };
+    const void* values[] = { kCFBooleanTrue };
+    return CFDictionaryCreate(kCFAllocatorDefault, keys, values, 1,
+                              &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  }
+  return NULL;
 }
 
 static OSStatus create_session(ge_backend* backend, CFDictionaryRef specification) {
@@ -227,10 +231,12 @@ ge_backend* ge_backend_open(const ge_backend_config* config, ge_access_unit_sink
 
   CFDictionaryRef specification = low_latency_specification();
   OSStatus status = create_session(backend, specification);
-  CFRelease(specification);
-  if (status != noErr) {
-    /* Encoders without the low-latency mode still work in real-time mode. */
-    status = create_session(backend, NULL);
+  if (specification) {
+    CFRelease(specification);
+    if (status != noErr) {
+      /* Encoders without the low-latency mode still work in real-time mode. */
+      status = create_session(backend, NULL);
+    }
   }
   if (status != noErr) {
     ge_set_error(error, error_size, "VideoToolbox could not create an H.264 encoder (%d)",

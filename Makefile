@@ -15,13 +15,14 @@ BUILD ?= 0
 .PHONY: lovr-client lovr-server goggles-encoder client server server-check test hooks check models stamp
 
 # Build the full LÖVR runtime (all modules) into build/client/, with the
-# plugins the game loads: enet, http and this repository's native/udp, then the
-# goggles video encoder next to it.
+# plugins the game loads: enet, http, and this repository's native/udp and
+# native/goggles_encoder (the goggles video encoder, client only).
 lovr-client:
 	bash scripts/build-lovr.sh client
 
-# Build and test only the goggles video encoder (native/goggles_encoder) and
-# place it next to the client binary. Client only; the server never loads it.
+# Build and run the native tests of the goggles video encoder
+# (native/goggles_encoder) on their own, without the engine. The module the
+# client loads is built by `lovr-client`, not here.
 goggles-encoder:
 	bash scripts/build-goggles-encoder.sh
 

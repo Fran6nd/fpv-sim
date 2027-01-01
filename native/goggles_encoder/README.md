@@ -1,24 +1,32 @@
 # Goggles video encoder
 
-A small native library, used only by the client, that turns the FPV video
-target into a live H.264 stream for the goggles link
-(`src/bridge/goggles_link.lua`). The headless server never builds or loads it.
+A native plugin of the client engine that turns the FPV video target into a
+live H.264 stream for the goggles link (`src/bridge/goggles_link.lua`). It is
+compiled with the engine and loaded with `require 'goggles_encoder'`, like
+`native/udp`. The headless server never builds or loads it.
 
 ```
 client frame loop ── RGBA frame ──▶ goggles_encoder ── RTP/H.264 over UDP ──▶ helper ──▶ goggles
- (video target readback)            (this library)      host:port              (yours)
+ (video target readback)            (this plugin)       host:port              (yours)
 ```
 
 ## Build
 
 ```bash
-make goggles-encoder        # build, test, and place the library next to the client binary
-make lovr-client            # builds the engine and then does the same
+make lovr-client            # builds the engine with the encoder plugin next to it
+make goggles-encoder        # builds and runs only the native tests, without the engine
 ```
 
-Both run `scripts/build-goggles-encoder.sh`, which configures this directory
-with CMake into `build/native/goggles_encoder/`, runs the tests with CTest and
-installs `goggles_encoder.{dylib,so,dll}` into `build/client/bin/`.
+`scripts/build-lovr.sh client` lists this directory in `LOVR_PLUGINS`, so
+LÖVR's build compiles the `goggles_encoder` module, links it against the
+engine's Lua and places `goggles_encoder.{so,dll}` next to the client binary
+in `build/client/bin/`. The server target does not list it. An engine without
+the plugin (a stock LÖVR) still runs the game; starting a stream then fails
+with a message saying the encoder is not built in.
+
+`scripts/build-goggles-encoder.sh` configures this directory on its own into
+`build/native/goggles_encoder/` and runs the tests with CTest. It needs no Lua
+and installs nothing.
 
 The H.264 encoder is the operating system's own, so there is nothing to
 download and no codec is shipped with the project:
@@ -29,16 +37,16 @@ download and no codec is shipped with the project:
 | Windows | Media Foundation H.264 encoder | Visual Studio or MinGW-w64; run the script from a bash shell such as Git Bash | `src/backend_media_foundation.c` |
 | Linux | VAAPI (hardware) through libva | `libva-dev` and `pkg-config`; a GPU driver with H.264 encoding at run time | `src/backend_vaapi.c` |
 
-On Linux without the libva development files the library is still built, with
+On Linux without the libva development files the plugin is still built, with
 `src/backend_unavailable.c` in place of an encoder: starting a stream then
 fails with a message saying so, and the link reports the failure.
 
-Environment variables for the script: `BUILD_TYPE` (default `Release`),
-`GENERATOR` (default Ninja when installed), `SKIP_TESTS=1`.
+Environment variables for both scripts: `BUILD_TYPE` (default `Release`) and
+`GENERATOR` (default Ninja when installed).
 
 ## Stream format
 
-What the library sends to `host:port` (from `data/input/goggles.lua`):
+What the plugin sends to `host:port` (from `data/input/goggles.lua`):
 
 - **Transport:** RTP over UDP, one stream, packets of at most 1200 bytes.
 - **Payload:** H.264 per RFC 6184, packetization-mode 1 — single NAL unit
@@ -65,11 +73,15 @@ a=fmtp:96 packetization-mode=1
 
 ## Interface and ownership
 
-`include/goggles_encoder.h` is the whole public interface; the client reaches
-it through the LuaJIT FFI in `src/bridge/goggles_encoder.lua`.
+`include/goggles_encoder.h` is the encoder's C interface, which the native
+tests call directly. `src/lua_goggles_encoder.c` wraps it as the Lua module
+(`start`, then `push`, `stats` and `stop` on the stream it returns), and
+`src/bridge/goggles_encoder.lua` is the client's binding to that module.
 
 - `goggles_encoder_start` opens the encoder and the socket and returns a
   session the caller owns; `goggles_encoder_stop` flushes and releases both.
+  In Lua the stream object owns the session: `stop()` releases it, and so
+  does the garbage collector if `stop()` was never called.
 - `goggles_encoder_push_rgba` copies the frame before returning. The caller
   keeps ownership of the pixels; the video target texture itself never crosses
   into native code — the client reads it back and passes the bytes.
@@ -78,7 +90,8 @@ it through the LuaJIT FFI in `src/bridge/goggles_encoder.lua`.
 ## Layout
 
 ```
-include/goggles_encoder.h    public C interface
+include/goggles_encoder.h    the encoder's C interface
+src/lua_goggles_encoder.c    the Lua module: the plugin's entry point
 src/session.c                the session: validate, convert, encode, send
 src/backend.h                the interface every platform encoder implements
 src/backend_*.c              one per platform; the build compiles exactly one

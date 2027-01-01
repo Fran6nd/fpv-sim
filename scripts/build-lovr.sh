@@ -3,7 +3,8 @@
 #
 # Usage: scripts/build-lovr.sh client|server
 #
-#   client  Full runtime: every LÖVR module, Vulkan renderer, audio, OpenXR.
+#   client  Full runtime: every LÖVR module, Vulkan renderer, audio, OpenXR,
+#           with the goggles video encoder built in as a plugin.
 #           Output: build/client/bin/lovr
 #   server  Trimmed headless runtime: the graphics, audio and headset modules
 #           are compiled out, together with the libraries only they use
@@ -13,12 +14,16 @@
 # Both targets build two plugins and place them next to the executable, which
 # is where LÖVR resolves `require`: lua-enet (`enet`, the netcode transport)
 # and this repository's native/udp (`udp`, broadcast sockets for LAN
-# discovery). The client also builds lovr-http (`http`, for the server list).
+# discovery). The client also builds lovr-http (`http`, for the server list)
+# and native/goggles_encoder (`goggles_encoder`, the H.264 video sender for the
+# goggles link). The encoder reads the rendered picture, so it is client only:
+# the server neither builds nor loads it.
 #
 # Environment:
 #   BUILD_TYPE  CMake build type (default: Release)
 #   JOBS        Parallel compile jobs (default: number of logical cores)
-#   GENERATOR   CMake generator (default: Ninja when installed, else CMake's)
+#   GENERATOR   CMake generator (default: Ninja when installed, else CMake's;
+#               always CMake's own on Windows)
 set -euo pipefail
 
 usage() {
@@ -30,6 +35,13 @@ usage() {
 target="$1"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# On Windows this runs in a POSIX-style shell (Git Bash) but CMake is a native
+# program. The shell rewrites a lone path argument for it, yet leaves the
+# `;`-separated plugin list alone, and CMake would then skip every plugin as a
+# directory it cannot find. Hand CMake drive-letter paths throughout.
+if command -v cygpath >/dev/null 2>&1; then
+  repo_root="$(cygpath -m "$repo_root")"
+fi
 lovr_src="$repo_root/vendor/lovr"
 build_dir="$repo_root/build/$target"
 build_type="${BUILD_TYPE:-Release}"
@@ -55,8 +67,17 @@ cmake_args=(
   -DCMAKE_BUILD_TYPE="$build_type"
 )
 
+# Ninja is the default where it is installed, except on Windows: there it only
+# finds the compiler from a Visual Studio developer prompt, while CMake's own
+# default, the Visual Studio generator, finds it from any shell.
+on_windows() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 generator="${GENERATOR:-}"
-if [ -z "$generator" ] && command -v ninja >/dev/null 2>&1; then
+if [ -z "$generator" ] && ! on_windows && command -v ninja >/dev/null 2>&1; then
   generator="Ninja"
 fi
 if [ -n "$generator" ]; then
@@ -66,12 +87,13 @@ fi
 enet_plugin="$lovr_src/plugins/lua-enet"
 http_plugin="$lovr_src/plugins/lovr-http"
 udp_plugin="$repo_root/native/udp"
+goggles_encoder_plugin="$repo_root/native/goggles_encoder"
 
 case "$target" in
   client)
     # Stock configuration: all modules, every bundled plugin, plus ours.
-    cmake_args+=("-DLOVR_PLUGINS=$enet_plugin;$http_plugin;$udp_plugin")
-    plugins=(enet http udp)
+    cmake_args+=("-DLOVR_PLUGINS=$enet_plugin;$http_plugin;$udp_plugin;$goggles_encoder_plugin")
+    plugins=(enet http udp goggles_encoder)
     ;;
   server)
     cmake_args+=(
@@ -83,7 +105,8 @@ case "$target" in
       -DLOVR_USE_VULKAN=OFF
       # Only the audio module uses Steam Audio.
       -DLOVR_USE_STEAM_AUDIO=OFF
-      # The server needs the netcode and LAN discovery; skip the other plugins.
+      # The server needs the netcode and LAN discovery; skip the other plugins,
+      # the goggles encoder among them.
       "-DLOVR_PLUGINS=$enet_plugin;$udp_plugin"
       # Works around a LÖVR source file that does not compile with graphics
       # off; see the comment in the included file.
@@ -133,13 +156,6 @@ done
 # MoltenVK from its own directory, unless a Vulkan SDK is installed.
 if [ "$target" = client ] && [ "$(uname -s)" = Darwin ] && [ -z "${VULKAN_SDK:-}" ]; then
   bash "$repo_root/scripts/fetch-moltenvk.sh" "$(dirname "$exe")"
-fi
-
-# The client also carries the goggles video encoder, built next to it. The
-# server never builds or loads it. Its output goes to stderr for the same
-# reason as the engine build above.
-if [ "$target" = client ]; then
-  bash "$repo_root/scripts/build-goggles-encoder.sh" 1>&2
 fi
 
 echo "$exe"

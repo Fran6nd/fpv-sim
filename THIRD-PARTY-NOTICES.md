@@ -36,7 +36,8 @@ graphics/audio/headset and does not link these.
 | OpenXR loader | VR headset support (`--vr`) | Apache-2.0 | `vendor/lovr/deps/openxr/LICENSE` |
 | Steam Audio (phonon) | spatial audio | Apache-2.0 | `vendor/lovr/deps/phonon/LICENSE.md` |
 
-The goggles video encoder (`native/goggles_encoder`) is this project's own code.
+The goggles video encoder (`native/goggles_encoder`) is this project's own code,
+built as a plugin of the client runtime; the headless server build omits it.
 It encodes the FPV view to H.264 using the **operating system's** encoder only —
 VideoToolbox on macOS, Media Foundation on Windows, VAAPI on Linux — and vendors
 no codec. On Linux it links dynamically at runtime to the system's libva and

@@ -3,9 +3,11 @@
  * encodes them to H.264 with the operating system's encoder and sends the
  * stream as RTP over UDP (RFC 6184) to a receiver.
  *
- * The library has a plain C interface so the client can load it through the
- * LuaJIT FFI (src/bridge/goggles_encoder.lua). It is client-only: nothing in
- * the headless server loads it.
+ * This is the encoder's C interface. The client reaches it through the Lua
+ * module built from src/lua_goggles_encoder.c, a plugin of the client engine
+ * (src/bridge/goggles_encoder.lua requires it); the native tests call it
+ * directly. It is client-only: the headless server neither builds nor loads
+ * it.
  *
  * Ownership: the caller keeps ownership of every pixel buffer it passes in;
  * goggles_encoder_push_rgba copies what it needs before it returns. The
@@ -21,16 +23,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-
-#if defined(_WIN32)
-#  if defined(GOGGLES_ENCODER_BUILD)
-#    define GOGGLES_ENCODER_API __declspec(dllexport)
-#  else
-#    define GOGGLES_ENCODER_API __declspec(dllimport)
-#  endif
-#else
-#  define GOGGLES_ENCODER_API __attribute__((visibility("default")))
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -61,25 +53,25 @@ typedef struct goggles_encoder_stats {
 
 /* Name of the encoder this build uses: "videotoolbox", "media-foundation",
  * "vaapi", or "none" when the build has no encoder for this platform. */
-GOGGLES_ENCODER_API const char* goggles_encoder_backend(void);
+const char* goggles_encoder_backend(void);
 
 /* Opens the encoder and the UDP socket. Returns NULL on failure, with the
  * reason written to `error` (at most `error_size` bytes, always terminated). */
-GOGGLES_ENCODER_API goggles_encoder* goggles_encoder_start(
+goggles_encoder* goggles_encoder_start(
   const goggles_encoder_config* config, char* error, size_t error_size);
 
 /* Encodes and sends one frame. `pixels` is `height` rows of `width` RGBA
  * pixels (8 bits per channel, top row first); rows are `stride` bytes apart.
  * `timestamp_seconds` is the capture time on any monotonic clock. Returns 1
  * when the frame was handed to the encoder, 0 on failure (see last_error). */
-GOGGLES_ENCODER_API int goggles_encoder_push_rgba(
+int goggles_encoder_push_rgba(
   goggles_encoder* encoder, const uint8_t* pixels, size_t stride, double timestamp_seconds);
 
-GOGGLES_ENCODER_API void goggles_encoder_get_stats(
+void goggles_encoder_get_stats(
   goggles_encoder* encoder, goggles_encoder_stats* stats);
 
 /* Flushes the encoder, closes everything and frees the session. */
-GOGGLES_ENCODER_API void goggles_encoder_stop(goggles_encoder* encoder);
+void goggles_encoder_stop(goggles_encoder* encoder);
 
 #ifdef __cplusplus
 }

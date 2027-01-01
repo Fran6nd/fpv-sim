@@ -84,7 +84,8 @@ data/                 Everything tunable, as Lua tables validated at load:
 native/               C/C++ native modules (hot paths, bridge)
   udp/                Cross-platform UDP socket module for LAN discovery
   goggles_encoder/    Cross-platform H.264 encoder for the goggles video feed
-                      (VideoToolbox / Media Foundation / VAAPI). Client only.
+                      (VideoToolbox / Media Foundation / VAAPI). A plugin of
+                      the client engine, loaded with `require`. Client only.
 assets/               .glb models, shaders, audio
   maps/               Voxel maps (.vxl) a mode can name as its terrain
   models/             Entity models, written by scripts/build-models.py

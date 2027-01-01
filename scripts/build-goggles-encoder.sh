@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# Builds the goggles video encoder (native/goggles_encoder), runs its tests and
-# places the library next to the client engine binary, where the client looks
-# for it (src/bridge/goggles_encoder.lua).
+# Builds and runs the native tests of the goggles video encoder
+# (native/goggles_encoder): the platform-independent unit tests, and a loopback
+# test that encodes frames with the operating system's encoder and receives
+# the stream on a local socket.
 #
 # Usage: scripts/build-goggles-encoder.sh
+#
+# This does not produce the module the client loads. The encoder is a plugin
+# of the client engine, built and placed next to the binary by
+# `scripts/build-lovr.sh client`; this script compiles the same sources on
+# their own, so they can be tested without building the engine. Nothing is
+# installed.
 #
 # The H.264 encoder comes from the operating system, so nothing is downloaded:
 #   macOS    VideoToolbox; needs only the Xcode command line tools
 #   Windows  Media Foundation; needs a C compiler (Visual Studio or MinGW-w64)
 #            and is run from a bash shell such as Git Bash
 #   Linux    VAAPI; needs the libva development files (Debian/Ubuntu:
-#            `apt-get install libva-dev pkg-config`). Without them the library
-#            is still built, but reports the encoder as unavailable when used.
+#            `apt-get install libva-dev pkg-config`). Without them the unit
+#            tests still run and the loopback test is skipped.
 #
-# Output: build/client/bin/goggles_encoder.{dylib,so,dll}
+# Output: build/native/goggles_encoder/ (test programs only)
 #
 # Environment:
 #   BUILD_TYPE  CMake build type (default: Release)
-#   GENERATOR   CMake generator (default: Ninja when installed, else CMake's)
-#   SKIP_TESTS  set to 1 to build without running the tests
+#   GENERATOR   CMake generator (default: Ninja when installed, else CMake's;
+#               always CMake's own on Windows)
 set -euo pipefail
 
 [ "$#" -eq 0 ] || { echo "usage: $(basename "$0")" >&2; exit 2; }
@@ -26,7 +33,6 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source_dir="$repo_root/native/goggles_encoder"
 build_dir="$repo_root/build/native/goggles_encoder"
-install_dir="$repo_root/build/client/bin"
 build_type="${BUILD_TYPE:-Release}"
 
 cmake_args=(
@@ -35,8 +41,17 @@ cmake_args=(
   -DCMAKE_BUILD_TYPE="$build_type"
 )
 
+# Ninja is the default where it is installed, except on Windows: there it only
+# finds the compiler from a Visual Studio developer prompt, while CMake's own
+# default, the Visual Studio generator, finds it from any shell.
+on_windows() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 generator="${GENERATOR:-}"
-if [ -z "$generator" ] && command -v ninja >/dev/null 2>&1; then
+if [ -z "$generator" ] && ! on_windows && command -v ninja >/dev/null 2>&1; then
   generator="Ninja"
 fi
 if [ -n "$generator" ]; then
@@ -45,15 +60,4 @@ fi
 
 cmake "${cmake_args[@]}"
 cmake --build "$build_dir" --config "$build_type"
-
-if [ "${SKIP_TESTS:-0}" != 1 ]; then
-  ctest --test-dir "$build_dir" --build-config "$build_type" --output-on-failure
-fi
-
-cmake --install "$build_dir" --config "$build_type" --prefix "$install_dir"
-
-if ! ls "$install_dir"/goggles_encoder.* >/dev/null 2>&1; then
-  echo "build finished but the library is missing from $install_dir" >&2
-  exit 1
-fi
-ls "$install_dir"/goggles_encoder.*
+ctest --test-dir "$build_dir" --build-config "$build_type" --output-on-failure
