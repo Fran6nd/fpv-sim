@@ -592,6 +592,260 @@ describe('frontend', function()
     end)
   end)
 
+  describe('goggles', function()
+    -- Scripted goggles controls: `link` is the state the controls report and
+    -- change, `calls` the order they were used in.
+    local function new_link(overrides)
+      local link = {
+        configured = true,
+        goggles = 'unknown',
+        receiver = 'unknown',
+        stream = 'stopped',
+        video = nil,
+        message = 'Ready',
+        detects = 'ready',
+        installs = true,
+        starts = true,
+        calls = {},
+      }
+      for key, value in pairs(overrides or {}) do
+        link[key] = value
+      end
+      local function called(name)
+        link.calls[#link.calls + 1] = name
+      end
+      local controls = {
+        configured = function() return link.configured end,
+        status = function()
+          return {
+            goggles = link.goggles,
+            receiver = link.receiver,
+            stream = link.stream,
+            video = link.video,
+            message = link.message,
+          }
+        end,
+        detect = function()
+          called('detect')
+          link.goggles = link.detects
+          link.message = link.detects == 'ready' and 'Goggles ready' or 'Goggles not found: no device'
+          return link.detects
+        end,
+        install_receiver = function()
+          called('install_receiver')
+          link.receiver = link.installs and 'installed' or 'failed'
+          link.message = link.installs and 'Receiver installed on the goggles' or 'Receiver install failed (code 3): busy'
+          if link.installs then
+            return true
+          end
+          return false, 'busy'
+        end,
+        start = function()
+          called('start')
+          if not link.starts then
+            link.message = 'Could not start the link: no encoder'
+            return false, 'no encoder'
+          end
+          link.stream = 'streaming'
+          link.message = 'Link running'
+          return true
+        end,
+        stop = function()
+          called('stop')
+          link.stream = 'stopped'
+          link.message = 'Link stopped'
+        end,
+      }
+      return controls, link
+    end
+
+    -- A frontend on the Goggles screen.
+    local function on_goggles_screen(overrides)
+      local controls, link = new_link(overrides)
+      local f = new_frontend({ goggles = controls })
+      press(f, 'down', 'down', 'down', 'down', 'return')
+      assert.are.equal('goggles', f:screen())
+      return f, link
+    end
+
+    it('adds a Goggles row to the main menu when the app has a link', function()
+      local f = new_frontend({ goggles = new_link() })
+      local view = f:view()
+      assert.are.same({ 'Solo', 'Multiplayer', 'Drone', 'Level', 'Goggles', 'Options', 'Quit' }, labels(view))
+      assert.are.equal('detect, install the receiver, stream', view.rows[5].detail)
+      press(f, 'up', 'return')
+      assert.are.same({ { type = 'quit' } }, requests(f))
+    end)
+
+    it('summarises the link on the main menu', function()
+      local controls, link = new_link({ configured = false })
+      local f = new_frontend({ goggles = controls })
+      assert.are.equal('not set up', f:view().rows[5].detail)
+      link.configured, link.stream = true, 'streaming'
+      f:update(0.3)
+      assert.are.equal('streaming', f:view().rows[5].detail)
+    end)
+
+    it('shows the link state and its actions', function()
+      local f = on_goggles_screen()
+      local view = f:view()
+      assert.are.equal('GOGGLES', view.title)
+      assert.are.same({ 'Detect goggles', 'Install receiver on goggles', 'Start stream', 'Back' }, labels(view))
+      assert.are.equal('not checked yet', view.rows[1].detail)
+      assert.are.equal('not installed in this session', view.rows[2].detail)
+      assert.are.equal('stopped', view.rows[3].detail)
+      assert.are.same({ tone = 'dim', text = 'Ready' }, view.status)
+      assert.is_nil(view.rows[1].tone)
+    end)
+
+    it('says so and disables the actions when no helper is set', function()
+      local f, link = on_goggles_screen({ configured = false, message = 'Set the helper path' })
+      local view = f:view()
+      assert.are.equal('warn', view.status.tone)
+      assert.is_truthy(view.status.text:find('data/input/goggles.lua', 1, true))
+      for row = 1, 3 do
+        assert.are.equal('dim', view.rows[row].tone)
+        assert.are.equal('unavailable', view.rows[row].detail)
+      end
+      assert.is_nil(view.rows[4].tone)
+      for _ = 1, 3 do
+        press(f, 'return')
+        f:update(0.1)
+        f:update(0.1)
+        local notice = f:view().notice
+        assert.are.equal('warn', notice.tone)
+        assert.is_truthy(notice.text:find('data/input/goggles.lua', 1, true))
+        press(f, 'down')
+        assert.is_nil(f:view().notice)
+      end
+      assert.are.same({}, link.calls)
+      assert.are.equal('goggles', f:screen())
+    end)
+
+    it('detects the goggles after a frame that says it is looking', function()
+      local f, link = on_goggles_screen()
+      press(f, 'return')
+      f:update(0.1)
+      assert.are.same({}, link.calls)
+      assert.are.same({ tone = 'dim', text = 'Looking for goggles...' }, f:view().status)
+      f:update(0.1)
+      assert.are.same({ 'detect' }, link.calls)
+      local view = f:view()
+      assert.are.equal('ready', view.rows[1].detail)
+      assert.are.same({ tone = 'dim', text = 'Goggles ready' }, view.status)
+      f:update(0.1)
+      assert.are.same({ 'detect' }, link.calls)
+    end)
+
+    it('reports goggles that are not found as an error', function()
+      local f = on_goggles_screen({ detects = 'absent' })
+      press(f, 'return')
+      f:update(0.1)
+      f:update(0.1)
+      local view = f:view()
+      assert.are.equal('not found', view.rows[1].detail)
+      assert.are.same({ tone = 'error', text = 'Goggles not found: no device' }, view.status)
+    end)
+
+    it('installs the receiver, showing it as installing meanwhile', function()
+      local f, link = on_goggles_screen()
+      press(f, 'down', 'return')
+      f:update(0.1)
+      local view = f:view()
+      assert.are.equal('installing...', view.rows[2].detail)
+      assert.are.same({ tone = 'dim', text = 'Installing the receiver on the goggles...' }, view.status)
+      assert.are.same({}, link.calls)
+      f:update(0.1)
+      assert.are.same({ 'install_receiver' }, link.calls)
+      view = f:view()
+      assert.are.equal('installed', view.rows[2].detail)
+      assert.are.same({ tone = 'dim', text = 'Receiver installed on the goggles' }, view.status)
+    end)
+
+    it('reports a failed install', function()
+      local f = on_goggles_screen({ installs = false })
+      press(f, 'down', 'return')
+      f:update(0.1)
+      f:update(0.1)
+      local view = f:view()
+      assert.are.equal('failed', view.rows[2].detail)
+      assert.are.same({ tone = 'error', text = 'Receiver install failed (code 3): busy' }, view.status)
+    end)
+
+    it('ignores keys while a step is about to run', function()
+      local f, link = on_goggles_screen()
+      press(f, 'return', 'down', 'return', 'escape')
+      assert.are.equal('goggles', f:screen())
+      f:update(0.1)
+      f:update(0.1)
+      assert.are.same({ 'detect' }, link.calls)
+      assert.are.equal(1, f:view().cursor)
+    end)
+
+    it('starts and stops the stream from one row', function()
+      local f, link = on_goggles_screen()
+      press(f, 'down', 'down', 'return')
+      assert.are.same({ 'start' }, link.calls)
+      local view = f:view()
+      assert.are.equal('Stop stream', view.rows[3].label)
+      assert.are.equal('streaming', view.rows[3].detail)
+      assert.are.same({ tone = 'dim', text = 'Link running' }, view.status)
+      press(f, 'return')
+      assert.are.same({ 'start', 'stop' }, link.calls)
+      view = f:view()
+      assert.are.equal('Start stream', view.rows[3].label)
+      assert.are.equal('stopped', view.rows[3].detail)
+      assert.are.same({ tone = 'dim', text = 'Link stopped' }, view.status)
+    end)
+
+    it('reports a stream that does not start', function()
+      local f = on_goggles_screen({ starts = false })
+      press(f, 'down', 'down', 'return')
+      local view = f:view()
+      assert.are.equal('Start stream', view.rows[3].label)
+      assert.are.same({ tone = 'error', text = 'Could not start the link: no encoder' }, view.status)
+    end)
+
+    it('follows the link as it changes on its own', function()
+      local f, link = on_goggles_screen({ stream = 'streaming', message = 'Link running' })
+      link.video = { captured = 12, delivered = 10, skipped = 2 }
+      f:update(0.1)
+      assert.are.equal('streaming', f:view().rows[3].detail)
+      f:update(0.2)
+      local view = f:view()
+      assert.are.equal('Stop stream', view.rows[3].label)
+      assert.are.equal('streaming    10 frames sent, 2 skipped', view.rows[3].detail)
+      assert.is_nil(view.rows[3].tone)
+      link.video.problem = 'encoder stalled'
+      f:update(0.3)
+      view = f:view()
+      assert.are.equal('streaming    10 frames sent, 2 skipped    encoder stalled', view.rows[3].detail)
+      assert.are.equal('warn', view.rows[3].tone)
+      link.stream, link.video, link.message = 'stopped', nil, 'Link ended'
+      f:update(0.3)
+      view = f:view()
+      assert.are.equal('Start stream', view.rows[3].label)
+      assert.are.same({ tone = 'dim', text = 'Link ended' }, view.status)
+    end)
+
+    it('goes back from the Back row and on escape', function()
+      local f, link = on_goggles_screen()
+      press(f, 'up', 'return')
+      assert.are.equal('main', f:screen())
+      press(f, 'return', 'escape')
+      assert.are.equal('main', f:screen())
+      assert.are.same({}, link.calls)
+      assert.are.same({}, requests(f))
+    end)
+
+    it('refuses controls that are incomplete', function()
+      local controls = new_link()
+      controls.install_receiver = nil
+      assert.has_error(function() new_frontend({ goggles = controls }) end)
+      assert.has_error(function() new_frontend({ goggles = true }) end)
+    end)
+  end)
+
   describe('long lists', function()
     it('scroll so the cursor stays in the window', function()
       local many = {}

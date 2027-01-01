@@ -19,6 +19,7 @@ local config = require 'src.util.config'
 local controls = require 'src.input.controls'
 local fixed_step = require 'src.util.fixed_step'
 local frontend = require 'src.ui.frontend'
+local goggles_link = require 'src.bridge.goggles_link'
 local http_fetch = require 'src.net.http_fetch'
 local hud = require 'src.render.hud'
 local lan = require 'src.net.lan'
@@ -72,7 +73,24 @@ local function server_address(cli, settings)
   return address.format(host, port)
 end
 
-local function new_frontend(cli, settings, pilot_options, with_splash)
+-- The goggles link as the frontend's Goggles screen works it (ui/frontend.lua),
+-- or nil when there is no link.
+local function goggles_controls(goggles)
+  if not goggles then
+    return nil
+  end
+  return {
+    configured = function() return goggles:is_configured() end,
+    status = function() return goggles:status() end,
+    detect = function() return goggles:detect() end,
+    install_receiver = function() return goggles:install_receiver() end,
+    start = function() return goggles:start_stream() end,
+    stop = function() goggles:stop_stream() end,
+  }
+end
+
+-- goggles: the goggles link, or nil when the view goes to a headset.
+local function new_frontend(cli, settings, pilot_options, goggles, with_splash)
   local servers = config.load('data.servers', SERVERS_SCHEMA)
   local files = lovr.filesystem.getDirectoryItems
   return frontend.new({
@@ -86,6 +104,7 @@ local function new_frontend(cli, settings, pilot_options, with_splash)
     list = { url = servers.list_url, refresh_interval = servers.refresh_interval },
     fetch = http_fetch.start,
     scan = function() return lan.scanner(settings.net.discovery) end,
+    goggles = goggles_controls(goggles),
     splash = with_splash,
   })
 end
@@ -121,6 +140,8 @@ function client.install(cli)
   local name = cli.name or DEFAULT_NAME
   -- game is nil while the frontend is showing.
   local game, joining, front, pilot, stepper, display, target, pilot_options, menu
+  -- The link to FPV goggles, fed from the video target; nil with --vr.
+  local goggles
   local camera_mounts = {}
   local ticks, frames = 0, 0
 
@@ -200,7 +221,12 @@ function client.install(cli)
     local pass = target:begin(x, y, z, angle, ax, ay, az, fov)
     draw_frame(pass, vehicle, x, y, z, qx, qy, qz, qw, math.tan(horizontal), math.tan(vertical))
     target:present(window)
-    return lovr.graphics.submit(pass, window)
+    local submitted = lovr.graphics.submit(pass, window)
+    -- A capture reads the target back; the empty submit starts it this frame.
+    if goggles and goggles:capture(target:texture(), lovr.timer.getTime()) then
+      lovr.graphics.submit()
+    end
+    return submitted
   end
 
   local function draw_to_headset(pass)
@@ -254,10 +280,18 @@ function client.install(cli)
     menu.open = false
   end
 
+  -- Rebuilds the video target for a new video format. The goggles stream
+  -- carries one frame size, so a running one is restarted around the change.
   local function remake_target()
-    if target then
-      target:release()
-      target = make_target()
+    if not target then
+      return
+    end
+    local streaming = goggles:is_streaming()
+    goggles:stop_stream()
+    target:release()
+    target = make_target()
+    if streaming and not goggles:start_stream() then
+      log.error('goggles stream not restarted at the new video format: %s', goggles.message)
     end
   end
 
@@ -316,8 +350,11 @@ function client.install(cli)
     pilot = controls.new()
     if not cli.vr then
       target = make_target()
+      goggles = goggles_link.new(config.load('data.input.goggles'), function()
+        return target.width, target.height
+      end)
     end
-    front = new_frontend(cli, settings, pilot_options, not direct)
+    front = new_frontend(cli, settings, pilot_options, goggles, not direct)
 
     if cli.connect then
       local server = server_address(cli, settings)
@@ -331,6 +368,9 @@ function client.install(cli)
   end
 
   function lovr.update(elapsed)
+    if goggles then
+      goggles:poll()
+    end
     if not game then
       update_frontend(elapsed)
       return
@@ -400,6 +440,9 @@ function client.install(cli)
     scene.release_terrain()
     if front then
       front:suspend()
+    end
+    if goggles then
+      goggles:close()
     end
     return false
   end

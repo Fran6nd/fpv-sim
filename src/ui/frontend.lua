@@ -1,6 +1,6 @@
 -- The frontend: everything a player sees before a flight. A stack of screens
--- (splash, main menu, drone, level and map pickers, options, multiplayer,
--- server list, LAN games, direct connect) driven by keys and time.
+-- (splash, main menu, drone, level and map pickers, goggles link, options,
+-- multiplayer, server list, LAN games, direct connect) driven by keys and time.
 --
 -- Logic only. Each frame the app asks for view(), a plain description of the
 -- current screen that render/menu.lua draws, and for take_request(), what the
@@ -20,6 +20,22 @@
 --   fetch(url) -> download    download:poll() -> nil | { body } | { problem }
 --   scan()     -> scanner     or nil and the reason LAN discovery is
 --                             unavailable; see net/discovery.lua
+--
+-- The goggles link (bridge/goggles_link.lua) belongs to the app as well, which
+-- passes in the controls the Goggles screen works it with:
+--
+--   configured()        -> boolean   false until a link helper is set
+--   status()            -> { goggles, receiver, stream, video, message }, the
+--                          link's own status table
+--   detect()            -> 'ready' | 'absent' | 'unavailable'
+--   install_receiver()  -> true, or false and the helper's output
+--   start()             -> true, or false and why the stream did not start
+--   stop()
+--
+-- detect() and install_receiver() return only once the helper has finished, so
+-- the screen shows what it is about to do for a frame before calling them.
+-- status() may cost a check on the helper process, so it is sampled a few
+-- times a second and after each action rather than every frame.
 
 local address = require 'src.net.address'
 local server_list = require 'src.net.server_list'
@@ -37,6 +53,8 @@ local VISIBLE_ROWS = 9
 local MAX_ADDRESS_LENGTH = 64
 local MAX_NAME_SHOWN = 28
 local METRES_PER_SECOND_TO_KMH = 3.6
+-- Seconds between two samples of the goggles link's status.
+local LINK_REFRESH = 0.25
 
 local SELECT_KEYS = { ['return'] = true, kpenter = true, space = true }
 local BACK_KEYS = { escape = true, backspace = true }
@@ -228,7 +246,7 @@ SCREENS.splash = {
 -- Main menu
 ---------------------------------------------------------------------------------
 
-local MAIN_ITEMS = { 'solo', 'multiplayer', 'drone', 'level', 'options', 'quit' }
+local MAIN_ITEMS = { 'solo', 'multiplayer', 'drone', 'level', 'goggles', 'options', 'quit' }
 
 local MAIN_ACTIONS = {
   solo = function(self)
@@ -243,31 +261,77 @@ local MAIN_ACTIONS = {
   multiplayer = function(self) open(self, 'multiplayer') end,
   drone = function(self) open(self, 'drone') end,
   level = function(self) open(self, 'level') end,
+  goggles = function(self) open(self, 'goggles') end,
   options = function(self) open(self, 'options') end,
   quit = function(self) request(self, { type = 'quit' }) end,
 }
+
+local function refresh_link(self)
+  self.link.status = self.goggles.status()
+  self.link.age = 0
+end
+
+local function goggles_summary(self)
+  if not self.goggles.configured() then
+    return 'not set up'
+  end
+  return self.link.status.stream == 'streaming' and 'streaming' or 'detect, install the receiver, stream'
+end
+
+local MAIN_ROWS = {
+  solo = function(self, drone, mode)
+    return { label = 'Solo', detail = ('%s on %s, %s'):format(mode.label, chosen_map_label(self), drone.label) }
+  end,
+  multiplayer = function()
+    return { label = 'Multiplayer', detail = 'server list, LAN games, direct connect' }
+  end,
+  drone = function(_, drone)
+    return { label = 'Drone', detail = drone.label }
+  end,
+  level = function(self, _, mode)
+    return { label = 'Level', detail = ('%s on %s'):format(mode.label, chosen_map_label(self)) }
+  end,
+  goggles = function(self)
+    return { label = 'Goggles', detail = goggles_summary(self) }
+  end,
+  options = function()
+    return { label = 'Options', detail = '' }
+  end,
+  quit = function()
+    return { label = 'Quit', detail = '' }
+  end,
+}
+
+-- The main menu's rows in order. The Goggles row is only there when the app
+-- has a goggles link to offer.
+local function main_items(has_goggles)
+  local items = {}
+  for _, item in ipairs(MAIN_ITEMS) do
+    if item ~= 'goggles' or has_goggles then
+      items[#items + 1] = item
+    end
+  end
+  return items
+end
 
 SCREENS.main = {
   key = function(self, key)
     if key == 'escape' then
       request(self, { type = 'quit' })
     elseif SELECT_KEYS[key] then
-      MAIN_ACTIONS[MAIN_ITEMS[self.cursor.main]](self)
+      MAIN_ACTIONS[self.main_items[self.cursor.main]](self)
     else
-      move_cursor(self, 'main', key, #MAIN_ITEMS)
+      move_cursor(self, 'main', key, #self.main_items)
     end
   end,
 
   view = function(self)
     local drone, mode = chosen_drone(self), chosen_mode(self)
-    local view = list_view(self, 'main', self.app.name, {
-      { label = 'Solo', detail = ('%s on %s, %s'):format(mode.label, chosen_map_label(self), drone.label) },
-      { label = 'Multiplayer', detail = 'server list, LAN games, direct connect' },
-      { label = 'Drone', detail = drone.label },
-      { label = 'Level', detail = ('%s on %s'):format(mode.label, chosen_map_label(self)) },
-      { label = 'Options', detail = '' },
-      { label = 'Quit', detail = '' },
-    }, 'up/down select    enter choose    esc quit')
+    local rows = {}
+    for index, item in ipairs(self.main_items) do
+      rows[index] = MAIN_ROWS[item](self, drone, mode)
+    end
+    local view = list_view(self, 'main', self.app.name, rows, 'up/down select    enter choose    esc quit')
     view.logo = true
     return view
   end,
@@ -387,6 +451,137 @@ SCREENS.map = {
       view.status = { tone = 'dim', text = 'No voxel maps are installed.' }
     else
       view.status = { tone = 'dim', text = "A picked map replaces the mode's own for solo flights." }
+    end
+    return view
+  end,
+}
+
+---------------------------------------------------------------------------------
+-- Goggles: setting up and running the video link to FPV goggles
+---------------------------------------------------------------------------------
+
+local GOGGLES_ITEMS = { 'detect', 'install', 'stream', 'back' }
+local GOGGLES_UNSET = 'No goggles link helper is set. Name one as `helper` in data/input/goggles.lua, then restart.'
+local GOGGLES_UNAVAILABLE = 'Unavailable until a helper is set in data/input/goggles.lua.'
+
+local GOGGLES_STATES = { unknown = 'not checked yet', ready = 'ready', absent = 'not found' }
+local RECEIVER_STATES = {
+  unknown = 'not installed in this session',
+  installing = 'installing...',
+  installed = 'installed',
+  failed = 'failed',
+}
+
+-- The steps that wait for the helper: what the screen says while one runs, and
+-- the call that runs it, returning whether it worked.
+local GOGGLES_STEPS = {
+  detect = {
+    busy = 'Looking for goggles...',
+    run = function(controls) return controls.detect() == 'ready' end,
+  },
+  install = {
+    busy = 'Installing the receiver on the goggles...',
+    run = function(controls) return controls.install_receiver() == true end,
+  },
+}
+
+local function toggle_stream(self)
+  refresh_link(self)
+  if self.link.status.stream == 'streaming' then
+    self.goggles.stop()
+    self.link.failed = false
+  else
+    self.link.failed = self.goggles.start() ~= true
+  end
+  refresh_link(self)
+end
+
+local function stream_detail(status)
+  if status.stream ~= 'streaming' then
+    return 'stopped'
+  end
+  local video = status.video
+  if not video then
+    return 'streaming'
+  end
+  local detail = ('streaming    %d frames sent, %d skipped'):format(video.delivered, video.skipped)
+  if video.problem then
+    detail = ('%s    %s'):format(detail, video.problem)
+  end
+  return detail
+end
+
+local function goggles_rows(self, status)
+  local streaming = status.stream == 'streaming'
+  local rows = {
+    { label = 'Detect goggles', detail = GOGGLES_STATES[status.goggles] },
+    { label = 'Install receiver on goggles', detail = RECEIVER_STATES[status.receiver] },
+    { label = streaming and 'Stop stream' or 'Start stream', detail = stream_detail(status) },
+  }
+  if self.link.pending == 'install' then
+    rows[2].detail = RECEIVER_STATES.installing
+  end
+  if streaming and status.video and status.video.problem then
+    rows[3].tone = 'warn'
+  end
+  if not self.goggles.configured() then
+    for _, row in ipairs(rows) do
+      row.tone = 'dim'
+      row.detail = 'unavailable'
+    end
+  end
+  rows[#rows + 1] = { label = 'Back', detail = '' }
+  return rows
+end
+
+SCREENS.goggles = {
+  enter = refresh_link,
+
+  -- A step chosen with enter runs on the update after the one that follows
+  -- the key press, so one frame saying what is happening is drawn first.
+  update = function(self)
+    local link = self.link
+    if not link.pending then
+      return
+    end
+    if not link.announced then
+      link.announced = true
+      return
+    end
+    local step = GOGGLES_STEPS[link.pending]
+    link.pending, link.announced = nil, false
+    link.failed = not step.run(self.goggles)
+    refresh_link(self)
+  end,
+
+  key = function(self, key)
+    if self.link.pending then
+      return
+    end
+    local item = GOGGLES_ITEMS[self.cursor.goggles]
+    if BACK_KEYS[key] or (SELECT_KEYS[key] and item == 'back') then
+      close(self)
+    elseif not SELECT_KEYS[key] then
+      move_cursor(self, 'goggles', key, #GOGGLES_ITEMS)
+    elseif not self.goggles.configured() then
+      self.notice = { tone = 'warn', text = GOGGLES_UNAVAILABLE }
+    elseif item == 'stream' then
+      toggle_stream(self)
+    else
+      self.link.pending = item
+    end
+  end,
+
+  view = function(self)
+    local link = self.link
+    local status = link.status
+    local view = list_view(self, 'goggles', 'GOGGLES', goggles_rows(self, status))
+    if not self.goggles.configured() then
+      view.status = { tone = 'warn', text = GOGGLES_UNSET }
+    elseif link.pending then
+      view.status = { tone = 'dim', text = GOGGLES_STEPS[link.pending].busy }
+    else
+      view.status = { tone = link.failed and 'error' or 'dim', text = status.message }
     end
     return view
   end,
@@ -661,6 +856,25 @@ local function need(options, field, kind)
   return options[field]
 end
 
+local GOGGLES_CONTROLS = { 'configured', 'status', 'detect', 'install_receiver', 'start', 'stop' }
+
+-- The goggles controls the app passed in, or nil when it offers no link.
+local function goggles_controls(options)
+  local controls = options.goggles
+  if controls == nil then
+    return nil
+  end
+  if type(controls) ~= 'table' then
+    error(("frontend: 'goggles' must be a table, got %s"):format(type(controls)), 3)
+  end
+  for _, name in ipairs(GOGGLES_CONTROLS) do
+    if type(controls[name]) ~= 'function' then
+      error(("frontend: 'goggles.%s' must be a function, got %s"):format(name, type(controls[name])), 3)
+    end
+  end
+  return controls
+end
+
 -- options:
 --   app            { name, tagline } shown on the splash screen
 --   version        this client's release (util/version.lua)
@@ -669,6 +883,8 @@ end
 --   default_port   game port assumed by direct connect
 --   list           { url, refresh_interval } of the published server list
 --   fetch, scan    network access, see the top of this file
+--   goggles        the goggles link's controls, see the top of this file; nil
+--                  when the app has no link (the menu then has no Goggles row)
 --   splash         false to start on the main menu
 function frontend.new(options)
   local self = setmetatable({
@@ -682,6 +898,9 @@ function frontend.new(options)
     list = need(options, 'list', 'table'),
     fetch = need(options, 'fetch', 'function'),
     scan = need(options, 'scan', 'function'),
+    goggles = goggles_controls(options),
+    main_items = main_items(options.goggles ~= nil),
+    link = { status = nil, age = 0, pending = nil, announced = false, failed = false },
     setup = setup_menu.new(options.options),
     stack = {},
     cursor = {},
@@ -702,6 +921,9 @@ function frontend.new(options)
   if self.options:choice('map').map ~= nil and not chosen_map(self) then
     error('frontend: the chosen map is missing from the catalogue', 2)
   end
+  if self.goggles then
+    refresh_link(self)
+  end
   open(self, options.splash == false and 'main' or 'splash')
   return self
 end
@@ -710,15 +932,21 @@ local function current(self)
   return SCREENS[self.stack[#self.stack]]
 end
 
--- The id of the screen on top: 'splash', 'main', 'drone', 'level', 'map', 'options',
--- 'multiplayer', 'servers', 'lan' or 'direct'.
+-- The id of the screen on top: 'splash', 'main', 'drone', 'level', 'map', 'goggles',
+-- 'options', 'multiplayer', 'servers', 'lan' or 'direct'.
 function Frontend:screen()
   return self.stack[#self.stack]
 end
 
--- Advances timers and network work. elapsed: seconds since the previous call.
+-- Advances timers, network work and the goggles link's status. elapsed: seconds since the previous call.
 function Frontend:update(elapsed)
   self.time = self.time + elapsed
+  if self.goggles then
+    self.link.age = self.link.age + elapsed
+    if self.link.age >= LINK_REFRESH then
+      refresh_link(self)
+    end
+  end
   local screen = current(self)
   if screen.update then
     screen.update(self, elapsed)
