@@ -100,8 +100,11 @@ case "$target" in
     ;;
 esac
 
-cmake "${cmake_args[@]}"
-cmake --build "$build_dir" --config "$build_type" --parallel "$jobs"
+# Configure and build output goes to stderr so stdout carries only the one
+# line this script exists to print: the path to the engine binary. Callers
+# capture it with $(build-lovr.sh ...).
+cmake "${cmake_args[@]}" 1>&2
+cmake --build "$build_dir" --config "$build_type" --parallel "$jobs" 1>&2
 
 # macOS and Linux put the executable in bin/; on Windows it lands in the build
 # directory itself, or in a per-configuration directory under it.
@@ -133,9 +136,10 @@ if [ "$target" = client ] && [ "$(uname -s)" = Darwin ] && [ -z "${VULKAN_SDK:-}
 fi
 
 # The client also carries the goggles video encoder, built next to it. The
-# server never builds or loads it.
+# server never builds or loads it. Its output goes to stderr for the same
+# reason as the engine build above.
 if [ "$target" = client ]; then
-  bash "$repo_root/scripts/build-goggles-encoder.sh"
+  bash "$repo_root/scripts/build-goggles-encoder.sh" 1>&2
 fi
 
 echo "$exe"
