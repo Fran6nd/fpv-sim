@@ -1,0 +1,12 @@
+# Forbidden terms for commit messages and staged changes.
+# One term per line. Matched as whole words, case-insensitive.
+# Lines starting with '#' and blank lines are ignored.
+# Governance files (CLAUDE.md, .githooks/**) are exempt from the scan.
+claude
+anthropic
+openai
+chatgpt
+copilot
+gpt
+llm
+ai

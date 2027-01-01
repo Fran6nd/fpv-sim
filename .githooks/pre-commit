@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# pre-commit: reject staged changes that introduce forbidden references,
+# and reject leftover placeholders/hacks in staged code.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_forbidden_lib.sh
+. "$DIR/_forbidden_lib.sh"
+
+fail=0
+
+# Exclude governance files: they are allowed to name the policy.
+EXCLUDES=(':(exclude)CLAUDE.md' ':(exclude).githooks/**')
+
+# Added lines only (prefix '+', excluding the '+++' file header), across staged diff.
+added="$(git diff --cached --diff-filter=ACM -U0 -- . "${EXCLUDES[@]}" \
+  | grep -E '^\+' | grep -vE '^\+\+\+' | sed 's/^\+//' || true)"
+
+# 1) Forbidden references (Claude / AI / model names), whole-word, case-insensitive.
+alt="$(forbidden_alternation)"
+ref_hits="$(printf '%s\n' "$added" | scan_stream "$alt" || true)"
+if [ -n "$ref_hits" ]; then
+  echo "pre-commit: forbidden reference(s) in staged changes:" >&2
+  printf '  %s\n' "$ref_hits" >&2
+  fail=1
+fi
+
+# 2) Placeholders / quick fixes / hacks must not enter the codebase.
+marker_hits="$(printf '%s\n' "$added" | grep -niwE '(TODO|FIXME|XXX|HACK|WIP)' || true)"
+if [ -n "$marker_hits" ]; then
+  echo "pre-commit: placeholder/hack marker(s) in staged changes:" >&2
+  printf '  %s\n' "$marker_hits" >&2
+  fail=1
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "Fix the above and re-stage. Do not bypass with --no-verify." >&2
+  exit 1
+fi
+exit 0

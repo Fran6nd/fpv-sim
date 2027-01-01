@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# commit-msg: strip known attribution trailers, then reject any forbidden term.
+set -euo pipefail
+
+MSG_FILE="$1"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_forbidden_lib.sh
+. "$DIR/_forbidden_lib.sh"
+
+# 1) Auto-remove mechanical attribution lines (trailers, "generated with", robot emoji).
+tmp="$(mktemp)"
+grep -viE '^(co-authored-by:.*(claude|anthropic|openai|copilot|gpt)|generated with|.*🤖.*|assisted by.*(ai|claude)).*$' \
+  "$MSG_FILE" > "$tmp" || true
+mv "$tmp" "$MSG_FILE"
+
+# 2) Reject if a forbidden whole-word remains (ignoring comment lines git adds).
+alt="$(forbidden_alternation)"
+hits="$(grep -vE '^\s*#' "$MSG_FILE" | scan_stream "$alt" || true)"
+if [ -n "$hits" ]; then
+  echo "commit-msg: forbidden reference(s) in commit message:" >&2
+  printf '  %s\n' "$hits" >&2
+  echo "Remove mentions of assistants/AI/model names and commit again." >&2
+  exit 1
+fi
+exit 0
