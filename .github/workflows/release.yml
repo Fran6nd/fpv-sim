@@ -1,0 +1,110 @@
+name: Release
+
+# A pushed tag `v*` publishes a release of that version. Every night, and on
+# manual dispatch, the current default branch is published as the rolling
+# `nightly` pre-release.
+on:
+  push:
+    tags: ['v*']
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    name: Work out the version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      nightly: ${{ steps.pick.outputs.nightly }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "nightly=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=nightly-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "nightly=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  game:
+    name: Game archive
+    needs: [verify, version]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/package.sh game "${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game
+          path: dist/*
+          if-no-files-found: error
+
+  server:
+    name: Server bundle (${{ matrix.os }})
+    needs: [verify, version]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build python3 xorg-dev
+      - name: Build the trimmed engine
+        run: make lovr-server
+      - name: Package
+        run: bash scripts/package.sh server "${{ needs.version.outputs.version }}"
+      - name: Run the packaged server
+        run: |
+          mkdir unpacked
+          tar -C unpacked -xzf dist/fpv-sim-server-*.tar.gz
+          unpacked/*/run-server.sh --ticks 600
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [version, game, server]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the tagged release
+        if: needs.version.outputs.nightly == 'false'
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "FPV Sim $VERSION" --generate-notes --verify-tag
+      - name: Replace the nightly pre-release
+        if: needs.version.outputs.nightly == 'true'
+        run: |
+          gh release delete nightly --yes --cleanup-tag || echo "no previous nightly"
+          gh release create nightly dist/* \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "FPV Sim nightly" \
+            --notes "Automated build of $GITHUB_SHA ($VERSION). Replaced every night."
